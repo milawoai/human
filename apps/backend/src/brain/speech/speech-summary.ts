@@ -22,6 +22,35 @@ export function validSpeechSummary(value: unknown): value is string {
     !/[`<>\n\r]|https?:\/\/|(?:^|\s)(?:\/|~\/|[a-z]:\\)|[\/#*]/i.test(value);
 }
 
+/**
+ * Keep speech usable when a model omits the optional summary protocol block.
+ * This is deliberately local and bounded: never send the full answer to TTS.
+ */
+export function fallbackSpeechSummary(answer: string): string | undefined {
+  const text = answer
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`[^`]*`/g, ' ')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/https?:\/\/\S+/gi, ' ')
+    .replace(/(?:\/Users\/|\/(?:etc|tmp|var|home|Applications|System|Volumes|private)\/)[^\s，。！？；,]+/g, ' ')
+    .replace(/[\\/<>#*]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!text) return undefined;
+
+  const firstSentence = text.split(/(?<=[。！？.!?])\s*/u)[0]?.trim() || text;
+  const characters = Array.from(firstSentence);
+  let summary = characters.length <= 80
+    ? firstSentence
+    : `${characters.slice(0, 79).join('').trimEnd()}…`;
+  summary = summary.replace(/\s+/g, ' ').trim();
+  if (validSpeechSummary(summary)) return summary;
+
+  // A final conservative pass handles unusual punctuation from model output.
+  summary = summary.replace(/[<>`\n\r/\\#*]/g, ' ').replace(/\s+/g, ' ').trim();
+  return validSpeechSummary(summary) ? summary : undefined;
+}
+
 export function splitSpeechSummary(raw: string, enabled: boolean): { answer: string; summary?: string } {
   if (!enabled) return { answer: raw };
   const start = raw.indexOf(OPEN);

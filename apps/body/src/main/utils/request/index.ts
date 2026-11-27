@@ -104,9 +104,7 @@ request.interceptors.response.use(
       type: 'request',
       method: config.method?.toUpperCase() || 'UNKNOWN',
       url: config.url || '',
-      params: config.params,
-      body: config.data,
-      response: response.data,
+      statusCode: response.status,
       startTime: config['startTime'] || endTime,
       endTime
     })
@@ -125,8 +123,7 @@ request.interceptors.response.use(
       type: 'request',
       method: config?.method?.toUpperCase() || 'UNKNOWN',
       url: config?.url || '',
-      params: config?.params,
-      body: config?.data,
+      statusCode: error.response?.status,
       startTime: config?.['startTime'] || endTime,
       endTime,
       error: {

@@ -260,6 +260,107 @@
         "login":     { "kind": "command", "direction": "body → nest", "description": "触发指定 provider 的 OAuth 登录流程" }
       }
     },
+    "brain.language.providers": {
+      "description": "脑系统 — 模型通道的模型清单、探测与连通测试",
+      "actor": {
+        "actorId": "brain-main",
+        "runtime": "nest",
+        "system": "brain",
+        "module": "cortex"
+      },
+      "capabilities": [
+        {
+          "id": "brain.language.providers.test",
+          "topic": "brain.language.providers.test",
+          "kinds": ["command"],
+          "mode": "once"
+        }
+      ],
+      "subscribeTopics": [],
+      "subscribeKinds": [],
+      "actions": {
+        "test": { "kind": "command", "direction": "body → nest", "description": "用未保存的表单值或已保存档案发送一次最小补全，确认地址、密钥与模型可用（human-33k）" }
+      }
+    },
+    "brain.language.profiles": {
+      "description": "脑系统 — 模型档案与 profiles.json 的受控读写",
+      "actor": {
+        "actorId": "brain-main",
+        "runtime": "nest",
+        "system": "brain",
+        "module": "cortex"
+      },
+      "capabilities": [
+        {
+          "id": "brain.language.profiles.read",
+          "topic": "brain.language.profiles.read",
+          "kinds": ["query"],
+          "mode": "once"
+        },
+        {
+          "id": "brain.language.profiles.save",
+          "topic": "brain.language.profiles.save",
+          "kinds": ["command"],
+          "mode": "once"
+        },
+        {
+          "id": "brain.language.profiles.upsert",
+          "topic": "brain.language.profiles.upsert",
+          "kinds": ["command"],
+          "mode": "once"
+        },
+        {
+          "id": "brain.language.profiles.delete",
+          "topic": "brain.language.profiles.delete",
+          "kinds": ["command"],
+          "mode": "once"
+        }
+      ],
+      "subscribeTopics": [],
+      "subscribeKinds": [],
+      "actions": {
+        "read":   { "kind": "query", "direction": "body → nest", "description": "读取 profiles.json 源码（密钥样字段已隐藏）与修订号（human-33k）" },
+        "save":   { "kind": "command", "direction": "body → nest", "description": "校验并整份保存 profiles.json；dryRun 只校验（human-33k）" },
+        "upsert": { "kind": "command", "direction": "body → nest", "description": "新增或替换一个档案（human-33k）" },
+        "delete": { "kind": "command", "direction": "body → nest", "description": "删除档案；默认档案必须指定替代（human-33k）" }
+      }
+    },
+    "brain.language.secrets": {
+      "description": "脑系统 — secrets.env 密钥变量的脱敏读写",
+      "actor": {
+        "actorId": "brain-main",
+        "runtime": "nest",
+        "system": "brain",
+        "module": "cortex"
+      },
+      "capabilities": [
+        {
+          "id": "brain.language.secrets.read",
+          "topic": "brain.language.secrets.read",
+          "kinds": ["query"],
+          "mode": "once"
+        },
+        {
+          "id": "brain.language.secrets.set",
+          "topic": "brain.language.secrets.set",
+          "kinds": ["command"],
+          "mode": "once"
+        },
+        {
+          "id": "brain.language.secrets.clear",
+          "topic": "brain.language.secrets.clear",
+          "kinds": ["command"],
+          "mode": "once"
+        }
+      ],
+      "subscribeTopics": [],
+      "subscribeKinds": [],
+      "actions": {
+        "read":   { "kind": "query", "direction": "body → nest", "description": "读取密钥变量名、状态与首尾摘要，不返回明文（human-33k）" },
+        "set":    { "kind": "command", "direction": "body → nest", "description": "新增或替换一个密钥变量；唯一携带密钥明文的请求（human-33k）" },
+        "clear":  { "kind": "command", "direction": "body → nest", "description": "删除一个密钥变量；仍被档案引用时需要显式确认（human-33k）" }
+      }
+    },
     "brain.agent": {
       "description": "脑系统 — Agent 执行与会话管理",
       "actor": {

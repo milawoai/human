@@ -29,14 +29,14 @@ export class MemorySearchService {
     if (!normalized) return [];
 
     const limit = Math.max(1, Math.min(50, Math.trunc(input.limit ?? 10)));
-    let rows = this.searchByMatch(normalized, limit);
+    const terms = normalized.split(/\s+/).filter(Boolean);
+    let rows = this.searchByMatch(terms.map((term) => this.quoteFtsTerm(term)).join(' AND '), limit);
 
     // Fallback: SQLite FTS space-separated terms are typically interpreted as AND.
     // If strict match returns nothing, relax to OR to improve recall for multi-term queries.
     if (rows.length === 0) {
-      const terms = normalized.split(' ').map((part) => part.trim()).filter(Boolean);
       if (terms.length > 1) {
-        const relaxed = terms.join(' OR ');
+        const relaxed = terms.map((term) => this.quoteFtsTerm(term)).join(' OR ');
         rows = this.searchByMatch(relaxed, limit);
       }
     }
@@ -56,6 +56,10 @@ export class MemorySearchService {
         ? (JSON.parse(row.metadata_json) as Record<string, unknown>)
         : undefined,
     }));
+  }
+
+  private quoteFtsTerm(term: string): string {
+    return `"${term.replace(/"/g, '""')}"`;
   }
 
   private searchByMatch(matchQuery: string, limit: number): SearchRow[] {

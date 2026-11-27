@@ -1,15 +1,14 @@
-import { appendFileSync, existsSync, renameSync, statSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
-/** Lifecycle summaries only, never child output, tokens, audio or transcripts. */
+import { initializeDailyLogDirectory, writeAppLog, type AppLogLevel } from '../logging/daily-log'
+
+/** Keep the lifecycle callback API while storing entries in the unified daily file. */
 export function createLifecycleLog(file: string): (message: string) => void {
+  const directory = dirname(file)
+  initializeDailyLogDirectory(directory)
   return message => {
-    try {
-      mkdirSync(dirname(file), { recursive: true })
-      if (existsSync(file) && statSync(file).size > 512 * 1024) {
-        for (let i = 2; i >= 1; i--) if (existsSync(`${file}.${i}`)) renameSync(`${file}.${i}`, `${file}.${i + 1}`)
-        renameSync(file, `${file}.1`)
-      }
-      appendFileSync(file, `${new Date().toISOString()} ${message}\n`, { mode: 0o600 })
-    } catch { /* Logging failure never authorizes a process action. */ }
+    const level: AppLogLevel = /\b(error|exception|failed|failure)\b/i.test(message)
+      ? 'error'
+      : /\b(warn|warning|degraded)\b/i.test(message) ? 'warn' : 'info'
+    writeAppLog({ level, source: 'backend-lifecycle', message })
   }
 }

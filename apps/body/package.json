@@ -12,6 +12,7 @@
     "typecheck:web": "node ../../scripts/verify-theme-usage.cjs && vue-tsc --noEmit -p tsconfig.web.json --composite false",
     "typecheck": "yarn typecheck:node && yarn typecheck:web",
     "test:tts": "node --experimental-strip-types --test src/main/services/live2d/tts.test.ts",
+    "test:model-config": "node --experimental-strip-types --test src/shared/modelConfig.test.ts",
     "test:speech": "node --experimental-strip-types --test src/shared/session-speech.test.ts src/shared/speech-playback.test.ts",
     "test:agent": "node --experimental-strip-types --test src/shared/agent-panel.test.ts src/main/services/agent/bridge.test.ts",
     "start": "yarn electron-vite preview",

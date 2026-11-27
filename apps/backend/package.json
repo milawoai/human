@@ -19,6 +19,7 @@
     "verify:companion-conversation": "ts-node -r tsconfig-paths/register scripts/companion-conversation-smoke.ts",
     "verify:brain-init-config": "ts-node scripts/brain-init-config-smoke.ts",
     "verify:model-config-profiles": "ts-node scripts/model-config-profiles-smoke.ts",
+    "verify:model-config-admin": "ts-node -r tsconfig-paths/register scripts/model-config-admin-smoke.ts",
     "verify:memory-smoke": "ts-node scripts/memory-smoke.ts",
     "verify:contracts": "ts-node -r tsconfig-paths/register scripts/contracts-smoke.ts",
     "verify:jobs:core": "ts-node -r tsconfig-paths/register scripts/job-core-smoke.ts",

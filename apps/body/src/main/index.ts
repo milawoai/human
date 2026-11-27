@@ -8,6 +8,7 @@
  */
 import { electronApp, optimizer } from '@electron-toolkit/utils'
 import { app, BrowserWindow, ipcMain, powerMonitor } from 'electron'
+import { join } from 'node:path'
 import { initialGlobalShortcut, quitGlobalShortcut } from './globalShortcuts'
 import { initializeHandlers } from './handler'
 import { getPetSettings, initialConfigs } from './services/config/index'
@@ -22,6 +23,9 @@ import { runStartupTasks } from './services/startup/tasks'
 import { initializeTheme, status as themeStatus } from './services/theme'
 import { configureBackendServices, startBackendServices, closeBackendServices } from './services/backend-lifecycle'
 import { installAsyncQuit, installSessionQuit } from './services/backend-lifecycle/shutdown'
+import { initializeDailyLogDirectory, installAppLogging, writeAppLog } from './services/logging/daily-log'
+
+installAppLogging()
 
 const primaryInstance = acquireDesktopInstance(app, () => {
   if (app.isReady()) WindowManager.getInstance().showMainWindow('/pet-settings')
@@ -93,7 +97,23 @@ async function initializeApp() {
 // This method will be called when Electron has finished
 // initialization and is ready to create browser windows.
 // Some APIs can only be used after this event occurs.
+void app.whenReady().then(() => {
+  const logDirectory = join(app.getPath('userData'), 'logs')
+  initializeDailyLogDirectory(logDirectory)
+  console.info(`[Logging] Daily log directory: ${logDirectory}`)
+  writeAppLog({
+    level: 'info',
+    source: 'electron-main',
+    message: 'Daily log initialized',
+    details: {
+      directory: logDirectory,
+      conversationContentEnabled: process.env.HUMAN_LOG_INCLUDE_CONVERSATION_CONTENT === '1',
+    },
+  })
+})
+
 if (primaryInstance) app.whenReady().then(async () => {
+  writeAppLog({ level: 'info', source: 'electron-main', message: 'Electron app ready' })
   // Set app user model id for windows
   electronApp.setAppUserModelId('com.electron')
   app.dock?.hide()

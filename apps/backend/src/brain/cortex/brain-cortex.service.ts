@@ -11,7 +11,9 @@ import { ProviderAuthService } from '../language-center/provider-auth.service';
 import { MemoryService } from '../hippocampus/memory.service';
 import { BrainSpeechService } from '../speech/brain-speech.service';
 import { speechSystemPrompt, splitSpeechSummary, visibleSpeechAnswer } from '../speech/speech-summary';
+import { BRAIN_CORTEX_ACTOR } from './brain-cortex.actor';
 import { CompanionRuntimeService } from '../conversation/companion-runtime.service';
+import { safeConversationError } from '../conversation/conversation-error';
 
 export type CompanionRuntimeMode = 'legacy' | 'pi';
 
@@ -51,12 +53,8 @@ async function fetchOpenAICompatModels(baseUrl: string, apiKey?: string): Promis
   return Array.from(new Set<string>(ids)).sort();
 }
 
-const BRAIN_CORTEX_ACTOR = {
-  actorId: 'brain-main',
-  runtime: 'nest' as const,
-  system: 'brain' as const,
-  module: 'cortex',
-};
+// 模型配置维护的处理器引用同一个 actor；定义单独放一个文件，避免 language-center 反向依赖 cortex 服务
+export { BRAIN_CORTEX_ACTOR } from './brain-cortex.actor';
 
 const TOPIC = {
   BRAIN_CORTEX_CHAT_COMPLETE: 'brain.cortex.chat.complete',
@@ -73,6 +71,7 @@ const TOPIC = {
   BRAIN_LANGUAGE_MODEL_SWITCH: 'brain.language.model.switch',
   BRAIN_LANGUAGE_PROVIDERS_REMOTE_MODELS: 'brain.language.providers.remote_models',
   BRAIN_LANGUAGE_PROVIDERS_PROBE: 'brain.language.providers.probe',
+  BRAIN_LANGUAGE_PROVIDERS_TEST: 'brain.language.providers.test',
   BRAIN_LANGUAGE_OAUTH_PROVIDERS: 'brain.language.oauth.providers',
   BRAIN_LANGUAGE_OAUTH_LOGIN: 'brain.language.oauth.login',
 } as const;
@@ -160,6 +159,15 @@ const CORTEX_CAPABILITIES: Capability[] = [
     online: true,
   },
   {
+    id: 'brain.language.providers.test',
+    actor: BRAIN_CORTEX_ACTOR,
+    topic: TOPIC.BRAIN_LANGUAGE_PROVIDERS_TEST,
+    kinds: ['command'],
+    mode: 'once',
+    enabled: true,
+    online: true,
+  },
+  {
     id: 'brain.language.oauth.providers',
     actor: BRAIN_CORTEX_ACTOR,
     topic: TOPIC.BRAIN_LANGUAGE_OAUTH_PROVIDERS,
@@ -238,6 +246,8 @@ export class BrainCortexService implements OnModuleInit, InternalCommandHandler 
           return await this.handleProvidersRemoteModels(message);
         case TOPIC.BRAIN_LANGUAGE_PROVIDERS_PROBE:
           return await this.handleProvidersProbe(message);
+        case TOPIC.BRAIN_LANGUAGE_PROVIDERS_TEST:
+          return await this.handleProvidersTest(message);
         case TOPIC.BRAIN_LANGUAGE_OAUTH_PROVIDERS:
           return await this.handleOAuthProviders();
         case TOPIC.BRAIN_LANGUAGE_OAUTH_LOGIN:
@@ -375,6 +385,12 @@ export class BrainCortexService implements OnModuleInit, InternalCommandHandler 
     if (!conversationId) return { success: false, msg: 'payload.conversationId is required for Pi companion runtime' };
     const requestId = this.readString(payload.requestId) ?? this.readString(payload.sessionId) ?? message.id;
     const source = payload.source ?? 'brain.cortex';
+    const startedAt = Date.now();
+    const includeLogContent = process.env.HUMAN_LOG_INCLUDE_CONVERSATION_CONTENT === '1';
+    this.logger.log(
+      `[Pi companion] started requestId=${requestId} speechSummary=${payload.speechSummaryEnabled === true}` +
+      (includeLogContent ? ` question=${JSON.stringify(confirmedQuestion)}` : ''),
+    );
     try {
       const memoryContext = await this.attachMemoryContext({
         messages: [{ role: 'user', content: confirmedQuestion, timestamp: Date.now() }],
@@ -408,16 +424,27 @@ export class BrainCortexService implements OnModuleInit, InternalCommandHandler 
       const speech = result.summary && result.stopReason === 'stop' && !result.errorMessage
         ? await this.speechService.synthesize(result.summary, this.readString(payload.sessionId) ?? requestId)
         : undefined;
+      this.logger.log(
+        `[Pi companion] completed requestId=${requestId} durationMs=${Date.now() - startedAt} ` +
+        `answerChars=${Array.from(result.answer).length} summary=${result.summary ? 'available' : 'missing'} ` +
+        `speech=${speech?.status ?? 'not-generated'}${speech?.error ? ` error=${safeConversationError(speech.error)}` : ''}` +
+        (includeLogContent ? ` answer=${JSON.stringify(result.answer)} speechSummary=${JSON.stringify(result.summary ?? '')}` : ''),
+      );
       return { success: true, data: { ...result, speech } };
     } catch (error) {
       const code = typeof error === 'object' && error !== null && 'code' in error
         ? String((error as { code: unknown }).code)
         : 'CONVERSATION_FAILED';
-      this.logger.error(`Pi companion failed requestId=${requestId}`, error);
+      const details = safeConversationError(
+        typeof error === 'object' && error !== null && 'details' in error && typeof (error as { details?: unknown }).details === 'string'
+          ? (error as { details: string }).details
+          : error,
+      );
+      this.logger.error(`Pi companion failed requestId=${requestId} durationMs=${Date.now() - startedAt} code=${code}: ${details}`);
       this.publishEvent(TOPIC.BRAIN_CORTEX_ANSWER_FAILED, {
-        requestId, confirmedQuestion, code, error: 'Conversation request failed', source,
+        requestId, confirmedQuestion, code, error: '对话请求失败', details, source,
       });
-      return { success: false, code, msg: 'Conversation request failed' };
+      return { success: false, code, msg: '对话请求失败', details };
     }
   }
 
@@ -558,11 +585,17 @@ export class BrainCortexService implements OnModuleInit, InternalCommandHandler 
   }
 
   private handleModelsList() {
-    const profiles = this.modelConfigService.listProfiles({ strictEnv: false });
+    // 每个档案附带类型与密钥状态（只有摘要）；profilesRevision 供表单保存时做冲突检测（human-33k）
+    const profiles = this.modelConfigService.listProfiles({ strictEnv: false }).map(({ name, ...profile }) => ({
+      name,
+      ...profile,
+      ...this.modelConfigService.describeProfile(profile),
+    }));
     return {
       success: true,
       data: {
         defaultProfile: this.modelConfigService.getDefaultProfileName(),
+        profilesRevision: this.modelConfigService.getProfilesRevision(),
         profiles,
       },
     };
@@ -665,8 +698,13 @@ export class BrainCortexService implements OnModuleInit, InternalCommandHandler 
     if (!/^https?:\/\//.test(baseUrl)) {
       return { success: false, msg: 'baseUrl must be an http(s) URL' };
     }
+    // 可选密钥变量名（human-33k）：表单还没保存时也能拉取需要鉴权的 /models；密钥只在后端按变量名取
+    const apiKeyEnv = this.readString(payload.apiKeyEnv);
+    if (apiKeyEnv && !/^[A-Z_][A-Z0-9_]*$/.test(apiKeyEnv)) {
+      return { success: false, msg: 'apiKeyEnv must match ^[A-Z_][A-Z0-9_]*$' };
+    }
     try {
-      const models = await fetchOpenAICompatModels(baseUrl);
+      const models = await fetchOpenAICompatModels(baseUrl, apiKeyEnv ? process.env[apiKeyEnv] : undefined);
       return { success: true, data: { ok: true, source: 'openai' as const, models } };
     } catch {
       // fallthrough 到 Ollama
@@ -691,6 +729,55 @@ export class BrainCortexService implements OnModuleInit, InternalCommandHandler 
         },
       };
     }
+  }
+
+  /**
+   * 连通测试（human-33k）：真实发送一次最小补全。
+   * 表单传未保存的连接参数，或传已保存的档案名；密钥只按变量名从进程环境取，请求里不带明文。
+   */
+  private async handleProvidersTest(message: BusMessage) {
+    const payload = this.ensureObject(message.payload);
+    const allowedKeys = ['profile', 'model', 'baseUrl', 'api', 'provider', 'apiKeyEnv', 'reasoning'];
+    const unsupported = Object.keys(payload).filter((key) => !allowedKeys.includes(key));
+    if (unsupported.length > 0) {
+      return { success: false, msg: `Unsupported payload fields: ${unsupported.join(', ')}` };
+    }
+    const model = this.readString(payload.model);
+    const profile = this.readString(payload.profile);
+    if (profile) {
+      return {
+        success: true,
+        data: await this.llmService.testConnection({ profile, ...(model ? { model } : {}) }),
+      };
+    }
+
+    const baseUrl = (this.readString(payload.baseUrl) ?? '').replace(/\/+$/, '');
+    const api = payload.api;
+    if (!/^https?:\/\//.test(baseUrl)) {
+      return { success: false, msg: 'baseUrl must be an http(s) URL' };
+    }
+    if (api !== 'openai-completions' && api !== 'responses' && api !== 'chat-completions') {
+      return { success: false, msg: 'api must be one of openai-completions/responses/chat-completions' };
+    }
+    if (!model) {
+      return { success: false, msg: 'model is required' };
+    }
+    const apiKeyEnv = this.readString(payload.apiKeyEnv);
+    if (apiKeyEnv && !/^[A-Z_][A-Z0-9_]*$/.test(apiKeyEnv)) {
+      return { success: false, msg: 'apiKeyEnv must match ^[A-Z_][A-Z0-9_]*$' };
+    }
+    const provider = this.readString(payload.provider);
+    return {
+      success: true,
+      data: await this.llmService.testConnection({
+        baseUrl,
+        api,
+        model,
+        ...(provider ? { provider } : {}),
+        ...(apiKeyEnv ? { apiKeyEnv } : {}),
+        ...(payload.reasoning === true ? { reasoning: true } : {}),
+      }),
+    };
   }
 
   private async handleOAuthProviders() {
@@ -760,10 +847,16 @@ export class BrainCortexService implements OnModuleInit, InternalCommandHandler 
       return context;
     }
 
-    const memoryResults = this.memoryService.search({
-      query: memoryQuery,
-      limit: this.readNumber(payload.memoryLimit) ?? 5,
-    });
+    let memoryResults: ReturnType<MemoryService['search']>;
+    try {
+      memoryResults = this.memoryService.search({
+        query: memoryQuery,
+        limit: this.readNumber(payload.memoryLimit) ?? 5,
+      });
+    } catch (error) {
+      this.logger.warn(`[Memory] retrieval skipped: ${safeConversationError(error)}`);
+      return context;
+    }
     if (memoryResults.length === 0) {
       return context;
     }

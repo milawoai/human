@@ -52,7 +52,7 @@ export class ProcessBackendPorts implements BackendPorts {
     this.records.set(name, record)
     const approval = name === 'node' ? createApprovalFrames(token, instanceId,
       line => { if (child.stdin.writable) child.stdin.write(line) }, this.approvals) : undefined
-    // Forward only fixed allowlisted diagnostics. Raw child output can contain prompts or secrets.
+    // Diagnostic subscribers receive only fixed summaries; other output goes to the redacting daily log.
     const buffers: Record<'stdout' | 'stderr', string> = { stdout: '', stderr: '' }
     const consume = (stream: 'stdout' | 'stderr', data: string) => {
       const lines = `${buffers[stream]}${data}`.split(/\r?\n/)
@@ -60,6 +60,7 @@ export class ProcessBackendPorts implements BackendPorts {
       if (buffers[stream].length > 32768) buffers[stream] = ''
       for (const line of lines) {
         if (stream === 'stdout' && approval?.consume(line)) continue
+        if (!safeRuntimeDiagnostic(line)) this.log(`${name} ${stream}: ${line}`)
         this.publishSafeDiagnostic(name, line)
       }
     }
@@ -68,7 +69,9 @@ export class ProcessBackendPorts implements BackendPorts {
     void exited.then(() => approval?.close())
     child.once('exit', () => {
       for (const stream of ['stdout', 'stderr'] as const) {
-        if (buffers[stream]) this.publishSafeDiagnostic(name, buffers[stream])
+        if (!buffers[stream]) continue
+        if (!safeRuntimeDiagnostic(buffers[stream])) this.log(`${name} ${stream}: ${buffers[stream]}`)
+        this.publishSafeDiagnostic(name, buffers[stream])
       }
     })
     child.stdin.write(JSON.stringify({ type: 'bootstrap', protocolVersion: 1, ownerInstanceId: this.ownerId,

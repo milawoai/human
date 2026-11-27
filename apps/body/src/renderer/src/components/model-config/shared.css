@@ -1,0 +1,200 @@
+/*
+ * 模型配置面板的共享控件样式（human-33k）。
+ * 只消费 --human-* 语义变量；间距与圆角用空间契约的角色变量。
+ * 作用域限定在 .model-config-panel 之内，由 ModelConfigPanel.vue 引入一次。
+ */
+
+.model-config-panel .mc-btn {
+  border: 1px solid var(--human-border);
+  background: var(--human-surface);
+  color: inherit;
+  border-radius: var(--human-radius-control);
+  padding: var(--human-space-compact-y) var(--human-space-control-x);
+  cursor: pointer;
+  font-family: var(--human-font-body);
+  font-size: var(--human-text-sm);
+  line-height: var(--human-line-height);
+}
+
+.model-config-panel .mc-btn:hover:not(:disabled) {
+  background: var(--human-surface-hover);
+}
+
+.model-config-panel .mc-btn:focus-visible {
+  outline: 2px solid var(--human-accent);
+  outline-offset: 0;
+}
+
+.model-config-panel .mc-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.model-config-panel .mc-btn.primary {
+  background: var(--human-accent-strong);
+  border-color: var(--human-accent-strong);
+  color: var(--human-on-accent);
+}
+
+.model-config-panel .mc-btn.primary:hover:not(:disabled) {
+  background: var(--human-accent-strong);
+}
+
+.model-config-panel .mc-btn.ghost {
+  background: transparent;
+}
+
+.model-config-panel .mc-btn.danger {
+  background: transparent;
+  border-color: var(--human-danger);
+  color: var(--human-danger);
+}
+
+.model-config-panel .mc-btn.danger:hover:not(:disabled) {
+  background: var(--human-danger-soft);
+}
+
+.model-config-panel .mc-btn.active {
+  background: var(--human-accent-soft);
+  border-color: var(--human-accent);
+  color: var(--human-accent);
+}
+
+.model-config-panel .mc-input {
+  background: var(--human-input);
+  border: 1px solid var(--human-border);
+  border-radius: var(--human-radius-control);
+  padding: var(--human-space-compact-y) var(--human-space-control-x);
+  color: inherit;
+  font-family: var(--human-font-body);
+  font-size: var(--human-text-sm);
+  line-height: var(--human-line-height);
+  min-width: 0;
+}
+
+.model-config-panel .mc-input:focus-visible {
+  border-color: var(--human-accent);
+  outline: none;
+}
+
+.model-config-panel .mc-input:disabled {
+  opacity: 0.6;
+}
+
+.model-config-panel .mc-input.mono {
+  font-family: var(--human-font-mono);
+}
+
+.model-config-panel textarea.mc-input {
+  resize: vertical;
+}
+
+.model-config-panel .mc-card {
+  background: var(--human-surface);
+  border-radius: var(--human-radius-card);
+  padding: var(--human-space-card);
+  display: flex;
+  flex-direction: column;
+  gap: var(--human-space-related);
+  min-width: 0;
+}
+
+.model-config-panel .mc-row {
+  display: flex;
+  align-items: center;
+  gap: var(--human-space-related);
+  flex-wrap: wrap;
+}
+
+.model-config-panel .mc-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+  gap: var(--human-space-related);
+}
+
+.model-config-panel .mc-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--human-space-compact-y);
+  min-width: 0;
+}
+
+.model-config-panel .mc-field-wide {
+  grid-column: 1 / -1;
+}
+
+.model-config-panel .mc-field > label,
+.model-config-panel .field-label {
+  font-size: var(--human-text-sm);
+  color: var(--human-text-muted);
+}
+
+.model-config-panel .mc-badge {
+  font-size: var(--human-text-xs);
+  padding: 0 var(--human-space-compact-x);
+  border-radius: var(--human-radius-pill);
+  background: var(--human-surface-raised);
+  color: var(--human-text-muted);
+  line-height: var(--human-line-height);
+}
+
+.model-config-panel .mc-badge.accent {
+  background: var(--human-accent-soft);
+  color: var(--human-accent);
+}
+
+.model-config-panel .mc-notice {
+  margin: 0;
+  padding: var(--human-space-compact-y) var(--human-space-control-x);
+  border-radius: var(--human-radius-control);
+  font-size: var(--human-text-sm);
+  line-height: var(--human-line-height);
+}
+
+.model-config-panel .mc-notice.warning {
+  background: var(--human-warning-soft);
+  color: var(--human-warning);
+}
+
+.model-config-panel .mc-notice.danger {
+  background: var(--human-danger-soft);
+  color: var(--human-danger);
+}
+
+.model-config-panel .mc-notice.success {
+  background: var(--human-success-soft);
+  color: var(--human-success);
+}
+
+.model-config-panel .mc-meta {
+  color: var(--human-text-subtle);
+  font-size: var(--human-text-sm);
+  margin: 0;
+  word-break: break-all;
+}
+
+.model-config-panel .mc-mono {
+  font-family: var(--human-font-mono);
+}
+
+.model-config-panel .mc-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--human-space-compact-y);
+}
+
+.model-config-panel .card-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: var(--human-space-related);
+  flex-wrap: wrap;
+}
+
+.model-config-panel .card-header h3 {
+  margin: 0;
+  font-size: var(--human-text-base);
+}

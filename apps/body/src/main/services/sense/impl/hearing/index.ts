@@ -417,11 +417,20 @@ export const submitCompanionQuestion = async (params: {
       payload,
     })
     if (!result?.success) {
-      return { success: false, msg: result?.msg || result?.messageId || '会话提问失败' }
+      return {
+        success: false,
+        code: typeof result?.code === 'string' ? result.code : undefined,
+        msg: result?.msg || result?.messageId || '会话提问失败',
+        details: typeof result?.details === 'string' ? result.details : undefined,
+      }
     }
     return { success: true, data: result }
   } catch (error) {
-    return { success: false, msg: (error as Error).message }
+    return {
+      success: false,
+      msg: '连接对话服务失败',
+      details: error instanceof Error ? error.message : String(error),
+    }
   }
 }
 

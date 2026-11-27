@@ -1,8 +1,9 @@
 import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
-import { visibleSpeechAnswer } from '../speech/speech-summary';
+import { fallbackSpeechSummary, visibleSpeechAnswer } from '../speech/speech-summary';
 import { ConversationIndexStore } from './conversation-index.store';
 import { CompanionTurnContext } from './companion-extension';
 import { PiConversationFactory } from './pi-conversation.factory';
+import { safeConversationError } from './conversation-error';
 
 export interface CompanionAskInput {
   conversationId: string;
@@ -30,7 +31,7 @@ export interface CompanionAskResult {
 }
 
 export class CompanionRuntimeError extends Error {
-  constructor(public readonly code: string, message: string) {
+  constructor(public readonly code: string, message: string, public readonly details?: string) {
     super(message);
   }
 }
@@ -131,8 +132,17 @@ export class CompanionRuntimeService implements OnModuleDestroy {
       const finalMessage = [...entry.session.state.messages].reverse()
         .find((message: any) => message.role === 'assistant');
       const errorMessage = entry.session.state.errorMessage ?? finalMessage?.errorMessage;
-      if (errorMessage) throw new CompanionRuntimeError('CONVERSATION_FAILED', 'Conversation request failed');
+      if (errorMessage) {
+        throw new CompanionRuntimeError(
+          'CONVERSATION_FAILED',
+          '对话请求失败',
+          safeConversationError(errorMessage),
+        );
+      }
       const answer = this.assistantText(finalMessage).trim();
+      const summary = activeSummary ?? (input.speechSummaryEnabled === true
+        ? fallbackSpeechSummary(answer)
+        : undefined);
       const sessionFile = entry.session.sessionManager.getSessionFile();
       if (sessionFile) this.index.markAvailable(input.conversationId, sessionFile);
       return {
@@ -140,7 +150,7 @@ export class CompanionRuntimeService implements OnModuleDestroy {
         confirmedQuestion: input.question,
         think: active.think.trim(),
         answer,
-        summary: activeSummary,
+        summary,
         stopReason: finalMessage?.stopReason,
       };
     } catch (error) {
@@ -153,8 +163,9 @@ export class CompanionRuntimeService implements OnModuleDestroy {
         if (this.runtimes.get(input.conversationId) === entry) this.runtimes.delete(input.conversationId);
       }
       if (error instanceof CompanionRuntimeError) throw error;
-      this.logger.error(`Pi companion request failed requestId=${input.requestId}`, error);
-      throw new CompanionRuntimeError('CONVERSATION_FAILED', 'Conversation request failed');
+      const details = safeConversationError(error);
+      this.logger.error(`Pi companion request failed requestId=${input.requestId}: ${details}`);
+      throw new CompanionRuntimeError('CONVERSATION_FAILED', '对话请求失败', details);
     } finally {
       clearTimeout(timer);
     }

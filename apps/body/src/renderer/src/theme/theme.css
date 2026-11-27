@@ -42,6 +42,35 @@
   --td-font-family: var(--human-font-body);
   --td-font-size-body-medium: var(--human-text-base);
 }
+
+/* TDesign component-level colours. Its popups attach to <body>, outside page-scoped overrides; without
+   these the control fill keeps TDesign's fixed light grey and light text lands on it in dark themes. */
+:root[data-human-theme] {
+  --td-bg-color-container-hover: var(--human-surface-raised);
+  --td-bg-color-container-active: var(--human-surface-raised);
+  --td-bg-color-container-select: var(--human-surface-raised);
+  --td-bg-color-secondarycontainer-hover: var(--human-surface-hover);
+  --td-bg-color-secondarycontainer-active: var(--human-surface-hover);
+  --td-bg-color-component: var(--human-surface-raised);
+  --td-bg-color-component-hover: var(--human-surface-hover);
+  --td-bg-color-component-active: var(--human-surface-hover);
+  --td-bg-color-component-disabled: var(--human-surface-raised);
+  --td-bg-color-secondarycomponent: var(--human-surface-raised);
+  --td-bg-color-secondarycomponent-hover: var(--human-surface-hover);
+  --td-bg-color-specialcomponent: var(--human-surface);
+  --td-border-level-2-color: var(--human-border-strong);
+  --td-text-color-anti: var(--human-on-accent);
+  --td-text-color-placeholder: var(--human-text-subtle);
+  --td-text-color-disabled: var(--human-text-subtle);
+  --td-text-color-brand: var(--human-accent-strong);
+  --td-text-color-link: var(--human-accent-strong);
+  --td-brand-color-hover: var(--human-accent-strong);
+  --td-brand-color-active: var(--human-accent-strong);
+  --td-brand-color-focus: var(--human-accent-strong);
+  --td-brand-color-light: var(--human-accent-soft);
+  --td-brand-color-light-hover: var(--human-accent-soft);
+  --td-brand-color-disabled: var(--human-accent-strong);
+}
 html { font-size: var(--human-root-size) !important; }
 html[data-human-theme='dark'] { color-scheme: dark; }
 html[data-human-theme='light'] { color-scheme: light; }

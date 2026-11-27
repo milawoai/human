@@ -15,6 +15,7 @@ import { MotorToolRunnerModule } from '../motor/motor-tool-runner/motor-tool-run
 import { BrainInitService } from './init/brain-init.service';
 import { ToolConfigService } from './tool-config/tool-config.service';
 import { BrainLanguageCenterModule } from './language-center/language-center.module';
+import { ModelConfigAdminHandler } from './language-center/model-config-admin.handler';
 import { BrainCortexService } from './cortex/brain-cortex.service';
 import { BrainAgentService } from './agent/brain-agent.service';
 import { AgentSessionStore } from './agent/agent-session.store';
@@ -48,6 +49,8 @@ import { BrainConversationService } from './conversation/brain-conversation.serv
     BrainSpeechService,
     ToolRoutingLogStore,
     ToolRouterService,
+    // 需要 NeuralModule 的服务，所以登记在 BrainModule 而不是 language-center 模块
+    ModelConfigAdminHandler,
   ],
   exports: [
     BrainInitService,

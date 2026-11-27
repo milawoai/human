@@ -24,6 +24,8 @@ export interface ServiceFileModule {
 export interface BaseResponse {
   success: boolean
   msg?: string | null
+  code?: string | null
+  details?: string | null
   data?: any | null
 }
 

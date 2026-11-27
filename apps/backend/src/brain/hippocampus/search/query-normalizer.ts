@@ -19,7 +19,11 @@ export class QueryNormalizer {
     const compact = rawQuery.trim().replace(/\s+/g, ' ');
     if (!compact) return '';
 
-    const cleaned = compact.replace(/[(){}\[\]:;,+*^~!]/g, ' ');
+    const withoutPaths = compact
+      .replace(/https?:\/\/\S+/gi, ' ')
+      .replace(/(^|\s)\/[^\s]+/g, ' ')
+      .replace(/(^|\s)[a-z]:\\[^\s]+/gi, ' ');
+    const cleaned = withoutPaths.replace(/[(){}\[\]:;,+*^~!"\/\\]/g, ' ');
     const coarseTerms = cleaned
       .split(' ')
       .map((part) => part.trim())

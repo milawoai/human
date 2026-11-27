@@ -8,6 +8,17 @@ import {
   ProviderStreamOptions,
 } from '@earendil-works/pi-ai';
 import { BrainModelProfileConfig } from './config.types';
+import {
+  CONNECTION_TEST_MAX_TOKENS,
+  CONNECTION_TEST_PROMPT,
+  CONNECTION_TEST_PROVIDER,
+  CONNECTION_TEST_TEXT_PREVIEW_LENGTH,
+  CONNECTION_TEST_TIMEOUT_MS,
+  ConnectionTestInput,
+  ConnectionTestResult,
+  classifyConnectionError,
+  redactSecret,
+} from './connection-test';
 import { ModelConfigService } from './model-config.service';
 import { ProviderAuthService } from './provider-auth.service';
 
@@ -60,6 +71,96 @@ export class LlmService {
         error: error instanceof Error ? error.message : String(error),
       };
     }
+  }
+
+  /**
+   * 连通测试（human-33k）：真实发送一条最短消息，确认「地址 + 密钥 + 模型」可用。
+   * 与 complete() 用同一个调用入口和同一段模型构造代码；只请求 /models 证明不了模型可调用。
+   * 不写任何文件，响应里只有成功与否、耗时、错误类别与脱敏后的错误文本。
+   */
+  async testConnection(input: ConnectionTestInput): Promise<ConnectionTestResult> {
+    const startedAt = Date.now();
+    let model: Model<Api>;
+    let apiKey: string | undefined;
+    try {
+      if ('profile' in input) {
+        const resolved = await this.resolveModel(input.profile);
+        model = input.model ? { ...resolved.model, id: input.model, name: input.model } : resolved.model;
+        apiKey = await this.providerAuthService.resolveApiKey(resolved.profileName, resolved.profile);
+      } else {
+        model = await this.createModelFromProfile({
+          provider: input.provider || CONNECTION_TEST_PROVIDER,
+          model: input.model,
+          api: input.api,
+          baseUrl: input.baseUrl,
+          reasoning: input.reasoning ?? false,
+        });
+        apiKey = input.apiKeyEnv ? process.env[input.apiKeyEnv] : undefined;
+        if (input.apiKeyEnv && !apiKey) {
+          return {
+            ok: false,
+            latencyMs: 0,
+            category: 'auth',
+            error: `密钥变量 ${input.apiKeyEnv} 没有设置`,
+          };
+        }
+      }
+    } catch (error) {
+      return this.connectionFailure(startedAt, error, undefined, false);
+    }
+
+    const options: ProviderStreamOptions = {
+      maxTokens: CONNECTION_TEST_MAX_TOKENS,
+      ...(apiKey ? { apiKey } : {}),
+    };
+    const { controller, cleanup } = this.createTimeoutController(CONNECTION_TEST_TIMEOUT_MS);
+    try {
+      const models = await this.getModels();
+      const result = await models.complete(
+        model,
+        { messages: [{ role: 'user', content: CONNECTION_TEST_PROMPT, timestamp: Date.now() }] },
+        { ...options, signal: controller.signal },
+      );
+      const latencyMs = Date.now() - startedAt;
+      if (result.stopReason === 'stop' || result.stopReason === 'length') {
+        const text = result.content
+          .filter((block) => block.type === 'text')
+          .map((block) => (block as { text: string }).text)
+          .join('')
+          .trim();
+        return {
+          ok: true,
+          latencyMs,
+          stopReason: result.stopReason,
+          ...(text ? { textPreview: text.slice(0, CONNECTION_TEST_TEXT_PREVIEW_LENGTH) } : {}),
+        };
+      }
+      return this.connectionFailure(
+        startedAt,
+        new Error(result.errorMessage || `stopReason: ${result.stopReason}`),
+        apiKey,
+        controller.signal.aborted,
+      );
+    } catch (error) {
+      return this.connectionFailure(startedAt, error, apiKey, controller.signal.aborted);
+    } finally {
+      cleanup();
+    }
+  }
+
+  private connectionFailure(
+    startedAt: number,
+    error: unknown,
+    secret: string | undefined,
+    aborted: boolean,
+  ): ConnectionTestResult {
+    const raw = error instanceof Error ? error.message : String(error);
+    return {
+      ok: false,
+      latencyMs: Date.now() - startedAt,
+      category: aborted ? 'network' : classifyConnectionError(raw),
+      error: redactSecret(raw, secret),
+    };
   }
 
   private modelsInstance?: import('@earendil-works/pi-ai').MutableModels;

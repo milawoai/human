@@ -36,11 +36,14 @@ const messageList = ref<ChatMessage[]>([])
 const statusLabel = ref('等待提问')
 const chatInput = ref('')
 const errorMessage = ref('')
+const errorDetails = ref('')
 const isAILoading = ref(false)
 const isConversationLoading = ref(true)
 const voiceState = ref<'idle' | 'recording' | 'rewriting' | 'error'>('idle')
 const voiceDraft = ref('')
 const voiceError = ref('')
+const voicePanelOpen = ref(false)
+const chatInputElement = ref<HTMLTextAreaElement | null>(null)
 const currentVoiceSessionId = ref('')
 const currentRewriteRequestId = ref('')
 const chatSessionId = ref('')
@@ -81,6 +84,7 @@ const initializeConversation = async () => {
   isConversationLoading.value = true
   statusLabel.value = '恢复会话中'
   errorMessage.value = ''
+  errorDetails.value = ''
   try {
     const restored = await loadCompanionConversation({
       current: () => ipc.sense.getCurrentCompanionConversation(),
@@ -105,6 +109,7 @@ const newChatSession = async () => {
   if (isAILoading.value || isConversationLoading.value) return
   isConversationLoading.value = true
   errorMessage.value = ''
+  errorDetails.value = ''
   statusLabel.value = '创建会话中'
   try {
     const conversation = await createFreshCompanionConversation(
@@ -141,6 +146,17 @@ const activeAssistantMessage = computed(() => {
 
 const isVoiceActive = computed(() => voiceState.value !== 'idle')
 const canSendVoiceDraft = computed(() => voiceDraft.value.trim().length > 0)
+const INPUT_HISTORY_KEY = 'human.chatPanel.inputHistory'
+const inputHistory = ref<string[]>((() => {
+  try {
+    const stored = JSON.parse(localStorage.getItem(INPUT_HISTORY_KEY) ?? '[]')
+    return Array.isArray(stored) ? stored.filter((item): item is string => typeof item === 'string').slice(-50) : []
+  } catch {
+    return []
+  }
+})())
+let inputHistoryIndex = -1
+let inputHistoryDraft = ''
 const voiceStatusLabel = computed(() => {
   switch (voiceState.value) {
     case 'recording':
@@ -162,6 +178,103 @@ const findMessageById = (id: string) => {
   return messageList.value.find((m) => m.id === id)
 }
 
+const resetInputHistoryNavigation = () => {
+  inputHistoryIndex = -1
+  inputHistoryDraft = ''
+}
+
+const rememberInput = (text: string) => {
+  const value = text.trim()
+  if (!value) return
+  if (inputHistory.value[inputHistory.value.length - 1] !== value) inputHistory.value.push(value)
+  inputHistory.value = inputHistory.value.slice(-50)
+  try {
+    localStorage.setItem(INPUT_HISTORY_KEY, JSON.stringify(inputHistory.value))
+  } catch {
+    // Chat input still works when browser storage is unavailable.
+  }
+  resetInputHistoryNavigation()
+}
+
+const handleChatInputKeydown = (event: KeyboardEvent) => {
+  if (voiceState.value === 'recording' || voiceState.value === 'rewriting' || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return
+  const input = chatInputElement.value
+  if (!input || inputHistory.value.length === 0) return
+
+  if (event.key === 'ArrowUp') {
+    if (inputHistoryIndex < 0) {
+      if (chatInput.value && input.selectionStart !== 0) return
+      inputHistoryDraft = chatInput.value
+      inputHistoryIndex = inputHistory.value.length
+    }
+    if (inputHistoryIndex === 0) return
+    event.preventDefault()
+    inputHistoryIndex -= 1
+    chatInput.value = inputHistory.value[inputHistoryIndex]
+  } else {
+    if (inputHistoryIndex < 0) return
+    event.preventDefault()
+    inputHistoryIndex += 1
+    if (inputHistoryIndex >= inputHistory.value.length) {
+      inputHistoryIndex = -1
+      chatInput.value = inputHistoryDraft
+      inputHistoryDraft = ''
+    } else {
+      chatInput.value = inputHistory.value[inputHistoryIndex]
+    }
+  }
+  void nextTick(() => {
+    input.focus()
+    const end = input.value.length
+    input.setSelectionRange(end, end)
+  })
+}
+
+const handlePromptDrop = (event: DragEvent) => {
+  const files = Array.from(event.dataTransfer?.files ?? [])
+  if (!files.length) return
+  event.preventDefault()
+
+  const paths = [...new Set(files.map(file => {
+    try {
+      return window.api.getPathForFile(file)
+    } catch {
+      return ''
+    }
+  }).filter(Boolean))]
+  if (!paths.length) return
+
+  const input = chatInputElement.value
+  const value = chatInput.value
+  const start = input?.selectionStart ?? value.length
+  const end = input?.selectionEnd ?? value.length
+  const before = value.slice(0, start)
+  const after = value.slice(end)
+  const insertion = paths.join('\n')
+  const prefix = before && !/\s$/.test(before) ? '\n' : ''
+  const suffix = after && !/^\s/.test(after) ? '\n' : ''
+  chatInput.value = `${before}${prefix}${insertion}${suffix}${after}`
+  resetInputHistoryNavigation()
+  void nextTick(() => {
+    const target = chatInputElement.value
+    if (!target) return
+    target.focus()
+    const caret = before.length + prefix.length + insertion.length
+    target.setSelectionRange(caret, caret)
+  })
+}
+
+const handoffVoiceInput = (text: string) => {
+  if (text.trim()) chatInput.value = text.trim()
+  voicePanelOpen.value = false
+  voiceState.value = 'idle'
+  voiceDraft.value = ''
+  voiceError.value = ''
+  currentVoiceSessionId.value = ''
+  resetInputHistoryNavigation()
+  void nextTick(() => chatInputElement.value?.focus())
+}
+
 const appendVoiceDraft = (text: string) => {
   const segment = text.trim()
   if (!segment) return
@@ -180,6 +293,7 @@ const buildReasoning = (content: string, status: 'thinking' | 'success'): ChatRe
 const sendQuestion = async (text?: string) => {
   const question = text || chatInput.value.trim()
   if (!question || !chatSessionId.value || isConversationLoading.value) return
+  if (!text) rememberInput(question)
 
   const requestId = crypto.randomUUID()
   latestRequestId = requestId
@@ -192,6 +306,7 @@ const sendQuestion = async (text?: string) => {
   speechNotice.value = ''
   statusLabel.value = '回答中'
   errorMessage.value = ''
+  errorDetails.value = ''
   isAILoading.value = true
 
   // 添加用户消息
@@ -229,6 +344,9 @@ const sendQuestion = async (text?: string) => {
 
   if (!result?.success) {
     errorMessage.value = result?.msg || '提问失败'
+    errorDetails.value = [result?.code ? `错误代码：${result.code}` : '', result?.details || '']
+      .filter(Boolean)
+      .join('\n')
     statusLabel.value = '错误'
     assistantMsg.role = 'error'
     assistantMsg.status = 'error'
@@ -280,9 +398,7 @@ const handleHearingEvent = (_event: any, data: any) => {
 
     const normalizedQuestion = String(payload?.normalizedQuestion || '').trim()
     if (normalizedQuestion) {
-      chatInput.value = normalizedQuestion
-      voiceDraft.value = normalizedQuestion
-      voiceState.value = 'idle'
+      handoffVoiceInput(normalizedQuestion)
       statusLabel.value = '等待发送'
       voiceError.value = ''
     }
@@ -333,6 +449,9 @@ const handleHearingEvent = (_event: any, data: any) => {
 
   if (topic === 'brain.cortex.answer.failed') {
     const err = String(payload?.error || '回答失败')
+    errorDetails.value = [payload?.code ? `错误代码：${payload.code}` : '', payload?.details || '']
+      .filter(Boolean)
+      .join('\n')
     targetMsg.role = 'error'
     targetMsg.status = 'error'
     targetMsg.content = err
@@ -369,6 +488,7 @@ const handleConfirmed = (_event: any, payload: any) => {
 }
 
 const startVoiceInput = async () => {
+  voicePanelOpen.value = true
   voiceError.value = ''
   voiceDraft.value = ''
   currentVoiceSessionId.value = ''
@@ -386,10 +506,7 @@ const startVoiceInput = async () => {
 
 const stopVoiceInput = async () => {
   if (voiceState.value !== 'recording') {
-    voiceState.value = 'idle'
-    if (voiceDraft.value.trim()) {
-      chatInput.value = voiceDraft.value.trim()
-    }
+    handoffVoiceInput(voiceDraft.value)
     return
   }
 
@@ -400,17 +517,35 @@ const stopVoiceInput = async () => {
     return
   }
 
-  voiceState.value = 'idle'
-  if (voiceDraft.value.trim()) {
-    chatInput.value = voiceDraft.value.trim()
+  handoffVoiceInput(voiceDraft.value)
+}
+
+const closeVoiceInput = async () => {
+  if (voiceState.value === 'rewriting') {
+    voicePanelOpen.value = false
+    return
   }
+  if (voiceState.value === 'recording') {
+    const result = await ipc.sense.stopHearing()
+    if (!result?.success) {
+      voiceState.value = 'error'
+      voiceError.value = result?.msg || result?.data?.msg || '停止录音失败'
+      return
+    }
+  }
+  handoffVoiceInput(voiceDraft.value)
 }
 
 const stopAndRewriteVoice = async () => {
   const text = voiceDraft.value.trim()
   if (!text) return
 
-  await ipc.sense.stopHearing()
+  const stopResult = await ipc.sense.stopHearing()
+  if (!stopResult?.success) {
+    voiceState.value = 'error'
+    voiceError.value = stopResult?.msg || stopResult?.data?.msg || '停止录音失败'
+    return
+  }
   const requestId = crypto.randomUUID()
   currentRewriteRequestId.value = requestId
   voiceState.value = 'rewriting'
@@ -423,16 +558,18 @@ const stopAndRewriteVoice = async () => {
   })
 
   if (!result?.success) {
-    voiceState.value = 'error'
-    voiceError.value = result?.msg || '书面化失败'
+    handoffVoiceInput(text)
+    errorMessage.value = '语音书面化失败，原始转写已保留在输入框'
+    errorDetails.value = [result?.code ? `错误代码：${result.code}` : '', result?.details || result?.msg || '书面化服务未返回详细原因']
+      .filter(Boolean)
+      .join('\n')
     return
   }
 
   const normalizedQuestion = String(result?.data?.data?.normalizedQuestion || '').trim()
-  if (normalizedQuestion) {
-    chatInput.value = normalizedQuestion
-    voiceDraft.value = normalizedQuestion
-    voiceState.value = 'idle'
+  if (voiceState.value === 'rewriting') {
+    handoffVoiceInput(normalizedQuestion || text)
+    if (!normalizedQuestion) errorMessage.value = '书面化未返回文本，原始转写已保留在输入框'
   }
 }
 
@@ -546,7 +683,7 @@ onUnmounted(() => {
         <div class="model-switcher">
           <button class="model-chip" @click="toggleModelMenu">
             <span class="model-dot" />
-            {{ currentModelLabel }}
+            <span class="model-label">{{ currentModelLabel }}</span>
             <i class="pi pi-chevron-down" />
           </button>
           <div v-if="modelMenuOpen" class="model-menu">
@@ -597,15 +734,25 @@ onUnmounted(() => {
       />
 
       <div class="input-area">
-        <p v-if="errorMessage" class="error-msg" role="alert">{{ errorMessage }}</p>
+        <div v-if="errorMessage" class="error-msg" role="alert">
+          <i class="pi pi-exclamation-circle" />
+          <span>{{ errorMessage }}</span>
+          <details v-if="errorDetails" class="error-details">
+            <summary>查看技术详情</summary>
+            <pre>{{ errorDetails }}</pre>
+          </details>
+        </div>
         <p v-if="speechNotice" role="status">{{ speechNotice }}</p>
-        <section v-if="isVoiceActive || voiceDraft || voiceError" class="voice-panel">
+        <section v-if="voicePanelOpen" class="voice-panel">
           <div class="voice-panel-header">
             <span>
               <i class="pi pi-microphone" />
               {{ voiceStatusLabel }}
             </span>
-            <span v-if="voiceDraft" class="voice-count">{{ voiceDraft.length }} 字</span>
+            <div class="voice-panel-header-actions">
+              <span v-if="voiceDraft" class="voice-count">{{ voiceDraft.length }} 字</span>
+              <Button icon="pi pi-times" size="small" text aria-label="关闭语音输入" title="关闭语音输入" @click="closeVoiceInput" />
+            </div>
           </div>
           <textarea
             v-model="voiceDraft"
@@ -642,9 +789,14 @@ onUnmounted(() => {
         </section>
 
         <div class="input-wrapper">
-          <textarea 
+          <textarea
+            ref="chatInputElement"
             v-model="chatInput" 
             placeholder="问我任何问题..." 
+            @keydown="handleChatInputKeydown"
+            @input="resetInputHistoryNavigation"
+            @dragover.prevent
+            @drop.prevent="handlePromptDrop"
             @keydown.enter.exact.prevent="sendQuestion()"
           />
           <Button 
@@ -688,6 +840,7 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: var(--human-spacing-3);
   padding: var(--human-spacing-2) var(--human-spacing-4);
   border-bottom:1px solid var(--human-border);
   -webkit-app-region: drag;
@@ -696,6 +849,8 @@ onUnmounted(() => {
 
 .header-title {
   display: flex;
+  flex-shrink: 0;
+  white-space: nowrap;
   align-items: center;
   gap: var(--human-spacing-2);
   font-size:var(--human-text-base);
@@ -707,11 +862,23 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: var(--human-spacing-3);
+  min-width: 0;
   -webkit-app-region: no-drag;
+
+  /* 顶部栏保持单行：空间不足时只截断模型名，其余控件不折行、不挤压 */
+  > * {
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+}
+
+.header-actions > .model-switcher {
+  flex: 0 1 auto;
+  min-width: 0;
 }
 
 .status-pill {
-  max-width: 96px;
+  max-width: 120px;
       overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -839,6 +1006,12 @@ onUnmounted(() => {
   align-items: center;
   gap: var(--human-spacing-1);
 }
+
+.voice-panel-header-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--human-spacing-1);
+}
 }
 
 .voice-count {
@@ -917,6 +1090,7 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   gap: var(--human-spacing-1);
+  max-width: 100%;
   padding: var(--human-spacing-1) var(--human-spacing-2);
   border-radius: var(--human-radius-lg);
   border:1px solid var(--human-border);
@@ -924,6 +1098,12 @@ onUnmounted(() => {
   color: inherit;
   font-size:var(--human-text-sm);
   cursor: pointer;
+}
+.model-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .model-dot { width:7px; height:7px; border-radius:var(--human-radius-pill); background:var(--human-success); }
 .model-menu {
@@ -998,6 +1178,7 @@ onUnmounted(() => {
 
 .error-msg {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--human-spacing-1);
   color:var(--human-danger);
@@ -1005,6 +1186,32 @@ onUnmounted(() => {
   margin-top: var(--human-spacing-2);
   padding-top: var(--human-spacing-2);
   border-top:1px solid var(--human-danger);
+}
+
+.error-details {
+  flex-basis: 100%;
+  min-width: 0;
+  color:var(--human-text-muted);
+  font-size:var(--human-text-xs);
+
+  summary {
+    cursor: pointer;
+    color:var(--human-danger);
+  }
+
+  pre {
+    max-height: 12rem;
+    overflow: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    margin: var(--human-spacing-1) 0 0;
+    padding: var(--human-spacing-2);
+    border-radius: var(--human-radius-sm);
+    background:var(--human-surface-raised);
+    color:var(--human-text);
+    font-size:var(--human-text-xs);
+    font-family:var(--human-font-mono);
+  }
 }
 
 

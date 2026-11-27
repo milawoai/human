@@ -8,6 +8,20 @@ import {
   ProfilesConfigFile,
   SecretaryConfig,
 } from './config.types';
+import { fileRevision, writeFileAtomic } from './config-files';
+import { parseSecretsEnv, summarizeSecret } from './secrets-env';
+
+/** 档案类型：自定义通道（baseUrl + api）、pi-ai 内置目录、OAuth 凭据 */
+export type ProfileKind = 'custom' | 'catalog' | 'oauth';
+
+/** 档案密钥状态。只给界面看，绝不含密钥明文。 */
+export interface ProfileSecretStatus {
+  state: 'not_required' | 'missing' | 'set' | 'oauth';
+  /** 仅 state 为 set：值来自 secrets.env，还是被进程环境里的同名变量遮蔽 */
+  source?: 'secrets.env' | 'process-env';
+  /** 仅 state 为 set：首尾摘要 */
+  summary?: string;
+}
 
 @Injectable()
 export class ModelConfigService {
@@ -21,6 +35,8 @@ export class ModelConfigService {
   private readonly secretsEnvPath = path.join(this.secretDir, 'secrets.env');
   private cachedConfig: SecretaryConfig | null = null;
   private secretsLoaded = false;
+  /** 由 secrets.env 加载进 process.env 的变量及其值；reloadSecretsEnv 只接管这些变量 */
+  private secretsFromFile = new Map<string, string>();
 
   getConfigPath(): string {
     return this.configPath;
@@ -28,6 +44,10 @@ export class ModelConfigService {
 
   getProfilesPath(): string {
     return this.profilesPath;
+  }
+
+  getSecretsEnvPath(): string {
+    return this.secretsEnvPath;
   }
 
   getConfig(options?: { forceReload?: boolean; strictEnv?: boolean }): SecretaryConfig {
@@ -179,9 +199,99 @@ export class ModelConfigService {
 
   /** JSON 原子写：先写临时文件再 rename，避免写一半被读 */
   private writeJsonAtomic(filePath: string, data: unknown): void {
-    const tmp = `${filePath}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf-8');
-    fs.renameSync(tmp, filePath);
+    writeFileAtomic(filePath, JSON.stringify(data, null, 2));
+  }
+
+  /** 配置文件被外部改写后调用，让下一次 getConfig 重新读盘 */
+  invalidate(): void {
+    this.cachedConfig = null;
+  }
+
+  /** profiles.json 的内容修订号，供写操作做冲突检测 */
+  getProfilesRevision(): string {
+    return fileRevision(this.profilesPath);
+  }
+
+  /** secrets.env 的内容修订号，供写操作做冲突检测 */
+  getSecretsRevision(): string {
+    return fileRevision(this.secretsEnvPath);
+  }
+
+  /** config.json 的内容修订号 */
+  getConfigRevision(): string {
+    return fileRevision(this.configPath);
+  }
+
+  /**
+   * 档案的类型与密钥状态。分类规则与 LlmService.createModelFromProfile、
+   * ProviderAuthService.resolveApiKey 一致，避免界面显示与运行时不符。
+   */
+  describeProfile(profile: BrainModelProfileConfig): {
+    kind: ProfileKind;
+    secret: ProfileSecretStatus;
+  } {
+    const kind: ProfileKind =
+      profile.auth?.type === 'oauth'
+        ? 'oauth'
+        : profile.baseUrl && profile.api
+          ? 'custom'
+          : 'catalog';
+    if (kind === 'oauth') return { kind, secret: { state: 'oauth' } };
+    const apiKeyEnv =
+      typeof profile.apiKeyEnv === 'string' ? profile.apiKeyEnv : undefined;
+    if (!apiKeyEnv) return { kind, secret: { state: 'not_required' } };
+    const value = process.env[apiKeyEnv];
+    if (!value) return { kind, secret: { state: 'missing' } };
+    return {
+      kind,
+      secret: {
+        state: 'set',
+        source: this.getSecretSource(apiKeyEnv),
+        summary: summarizeSecret(value),
+      },
+    };
+  }
+
+  /** 某个环境变量当前是 secrets.env 在生效，还是进程环境里的同名变量在生效 */
+  getSecretSource(name: string): 'secrets.env' | 'process-env' {
+    return this.secretsFromFile.get(name) !== undefined &&
+      process.env[name] === this.secretsFromFile.get(name)
+      ? 'secrets.env'
+      : 'process-env';
+  }
+
+  /**
+   * 把 secrets.env 的当前内容同步进 process.env。
+   *
+   * - 只接管由本服务从文件加载的变量：已经被真实环境或其它代码改写的，不碰，也不再接管。
+   * - 文件里新增的变量，只有在 process.env 里还没有时才写入，保持「进程环境优先」。
+   */
+  reloadSecretsEnv(): void {
+    const current = this.readSecretsEnvEntries();
+    const detached = new Set<string>();
+    for (const [name, loadedValue] of [...this.secretsFromFile]) {
+      if (process.env[name] !== loadedValue) {
+        this.secretsFromFile.delete(name);
+        detached.add(name);
+        continue;
+      }
+      const value = current.get(name);
+      if (value === undefined) {
+        delete process.env[name];
+        this.secretsFromFile.delete(name);
+      } else if (value !== loadedValue) {
+        process.env[name] = value;
+        this.secretsFromFile.set(name, value);
+      }
+    }
+    for (const [name, value] of current) {
+      if (detached.has(name)) continue;
+      if (process.env[name] === undefined || this.secretsFromFile.has(name)) {
+        if (process.env[name] !== value) process.env[name] = value;
+        this.secretsFromFile.set(name, value);
+      }
+    }
+    this.cachedConfig = null;
   }
 
   validateConfig(
@@ -482,35 +592,14 @@ export class ModelConfigService {
     if (this.secretsLoaded) return;
     this.secretsLoaded = true;
 
-    if (!fs.existsSync(this.secretsEnvPath)) return;
-
-    const text = fs.readFileSync(this.secretsEnvPath, 'utf-8');
-    const lines = text.split(/\r?\n/);
+    this.warnIfSecretsFileTooOpen();
     let loadedCount = 0;
-
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith('#')) continue;
-
-      const eqIdx = trimmed.indexOf('=');
-      if (eqIdx <= 0) continue;
-
-      const key = trimmed.slice(0, eqIdx).trim();
-      if (!/^[A-Z_][A-Z0-9_]*$/.test(key)) continue;
-
-      if (process.env[key] !== undefined) {
+    for (const [name, value] of this.readSecretsEnvEntries()) {
+      if (process.env[name] !== undefined) {
         continue;
       }
-
-      let value = trimmed.slice(eqIdx + 1).trim();
-      if (
-        (value.startsWith('"') && value.endsWith('"')) ||
-        (value.startsWith("'") && value.endsWith("'"))
-      ) {
-        value = value.slice(1, -1);
-      }
-
-      process.env[key] = value;
+      process.env[name] = value;
+      this.secretsFromFile.set(name, value);
       loadedCount += 1;
     }
 
@@ -518,6 +607,26 @@ export class ModelConfigService {
       this.logger.log(
         `Loaded ${loadedCount} env keys from ${this.secretsEnvPath}`,
       );
+    }
+  }
+
+  private readSecretsEnvEntries(): Map<string, string> {
+    if (!fs.existsSync(this.secretsEnvPath)) return new Map();
+    return parseSecretsEnv(fs.readFileSync(this.secretsEnvPath, 'utf-8')).entries;
+  }
+
+  /** secrets.env 应当只有本人可读；权限过宽时提醒一次，日志不包含文件内容 */
+  private warnIfSecretsFileTooOpen(): void {
+    if (process.platform === 'win32') return;
+    try {
+      const mode = fs.statSync(this.secretsEnvPath).mode & 0o777;
+      if (mode & 0o077) {
+        this.logger.warn(
+          `${this.secretsEnvPath} is readable by other users (mode ${mode.toString(8)}); it will be tightened to 600 on next save`,
+        );
+      }
+    } catch {
+      // 文件不存在时无需提醒
     }
   }
 

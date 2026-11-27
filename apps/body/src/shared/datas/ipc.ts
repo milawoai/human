@@ -232,10 +232,35 @@ export const defineHandlers = {
       desc: '服务端代理拉取档案通道的可用模型清单（密钥不出后端）'
     },
     probe: {
-      desc: '无密钥探测 baseUrl（OpenAI 兼容 /models 或 Ollama /api/tags）'
+      desc: '探测 baseUrl（OpenAI 兼容 /models 或 Ollama /api/tags），可带密钥变量名'
     },
     validateAll: {
       desc: '校验全部档案配置与连通'
+    },
+    // 模型配置页增强（human-33k）
+    readProfilesFile: {
+      desc: '读取 profiles.json 源码与修订号（密钥样字段已隐藏）'
+    },
+    saveProfilesFile: {
+      desc: '校验并保存 profiles.json；dryRun 为 true 时只校验'
+    },
+    upsertProfile: {
+      desc: '新增或替换一个模型档案'
+    },
+    deleteProfile: {
+      desc: '删除模型档案；默认档案必须指定替代'
+    },
+    readSecrets: {
+      desc: '读取密钥变量名、状态与首尾摘要（不含明文）'
+    },
+    setSecret: {
+      desc: '新增或替换一个密钥变量；唯一携带密钥明文的请求'
+    },
+    clearSecret: {
+      desc: '删除一个密钥变量；仍被档案引用时需要显式确认'
+    },
+    testConnection: {
+      desc: '发送一次最小补全，确认地址、密钥与模型可用'
     }
   },
   window: {

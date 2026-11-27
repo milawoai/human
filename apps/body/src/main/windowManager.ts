@@ -773,7 +773,8 @@ export class WindowManager {
         return { success: true, message: 'ChatPanel 已显示' }
       }
 
-      const panelWidth = 520
+      // 顶部栏单行完整显示需要约 520px（模型名较长时更多），默认放宽，避免按钮被挤压
+      const panelWidth = 640
       const panelHeight = 620
       const position = this.calcBestPosition(panelWidth, panelHeight)
 
@@ -786,7 +787,7 @@ export class WindowManager {
         alwaysOnTop: true,
         transparent: true,
         resizable: true,
-        minWidth: 460,
+        minWidth: 560,
         minHeight: 500,
         show: false,
         autoHideMenuBar: true,
