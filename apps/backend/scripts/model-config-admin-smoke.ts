@@ -11,7 +11,11 @@ import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { Module } from '@nestjs/common';
+import { NestFactory } from '@nestjs/core';
 import { TOPIC } from 'neural-topics';
+import { NeuralCoreService } from '../src/neural/neural-core/neural-core.service';
+import { NeuralHttpService } from '../src/neural/neural-http/neural-http.service';
 import { LlmService } from '../src/brain/language-center/llm.service';
 import { ModelConfigService } from '../src/brain/language-center/model-config.service';
 import { ProviderAuthService } from '../src/brain/language-center/provider-auth.service';
@@ -138,6 +142,9 @@ async function main(): Promise<void> {
 
     await handlerCases(admin, profilesPath);
     console.log('PASS: admin handler registers 7 topics and dispatches with payload checks');
+
+    await dependencyInjectionCases();
+    console.log('PASS: model config admin providers assemble through Nest dependency injection');
 
     await cortexCases(config, llm);
     console.log('PASS: cortex wires providers.test, probe apiKeyEnv and models.list additions');
@@ -684,6 +691,56 @@ async function handlerCases(admin: ModelConfigAdminService, profilesPath: string
   assert.equal(clear.success, false);
   assert.equal(clear.code, 'SECRET_REFERENCED');
   await call(TOPIC.BRAIN_LANGUAGE_SECRETS_CLEAR, 'command', { name: 'HANDLER_KEY', revision: snapshot.data.revision });
+}
+
+// ───────────── Nest 依赖注入 ─────────────
+
+/**
+ * 按 BrainModule 的登记方式让新 provider 走一遍真实的 Nest 依赖注入。
+ * 手工 new 的用例看不到坏掉的注入令牌，这类错误只在后端启动时才暴露（见 bd human-szh）。
+ */
+@Module({})
+class SmokeDiModule {}
+
+async function dependencyInjectionCases(): Promise<void> {
+  const capabilities: unknown[] = [];
+  const handlers: unknown[] = [];
+  const core = {
+    registerInternalActor() {},
+    registerCapabilities(list: unknown[]) {
+      capabilities.push(...list);
+    },
+  };
+  const http = {
+    registerCommandHandler(handler: unknown) {
+      handlers.push(handler);
+    },
+  };
+  const app = await NestFactory.createApplicationContext(
+    {
+      module: SmokeDiModule,
+      providers: [
+        { provide: NeuralCoreService, useValue: core },
+        { provide: NeuralHttpService, useValue: http },
+        ModelConfigService,
+        ProviderAuthService,
+        LlmService,
+        ModelConfigAdminService,
+        ModelConfigAdminHandler,
+      ],
+    },
+    { logger: false, abortOnError: false },
+  );
+  try {
+    const handler = app.get(ModelConfigAdminHandler);
+    assert.ok(handler instanceof ModelConfigAdminHandler);
+    // onModuleInit 已由容器调用：登记了 7 个能力与 1 个处理器
+    assert.equal(capabilities.length, 7);
+    assert.equal(handlers.length, 1);
+    assert.equal(handlers[0], handler);
+  } finally {
+    await app.close();
+  }
 }
 
 // ───────────── cortex 接线 ─────────────

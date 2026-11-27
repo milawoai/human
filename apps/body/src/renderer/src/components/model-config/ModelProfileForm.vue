@@ -103,8 +103,9 @@ const fetchRemote = async () => {
       ...(apiKeyEnv ? { apiKeyEnv } : {}),
     })
     if (result?.success && result.data?.ok) {
-      remote.value = result.data.models ?? []
-      if (remote.value.length === 0) emit('notify', 'info', '通道没有返回任何模型，可以手工录入')
+      const models: string[] = Array.isArray(result.data?.models) ? result.data.models : []
+      remote.value = models
+      if (models.length === 0) emit('notify', 'info', '通道没有返回任何模型，可以手工录入')
     } else {
       emit('notify', 'fail', result?.success ? '通道没有返回模型清单，可以手工录入' : failureMessage(result))
     }

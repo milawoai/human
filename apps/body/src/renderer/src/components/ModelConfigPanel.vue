@@ -64,10 +64,10 @@ const notify = (type: NotifyType, message: string) => {
 const selectedProfile = computed(
   () => profiles.value.find((profile) => profile.name === selected.value) ?? null,
 )
-const editingProfile = computed(() =>
-  editing.value?.mode === 'edit'
-    ? (profiles.value.find((profile) => profile.name === editing.value?.name) ?? null)
-    : null,
+// 正在编辑的档案名；新建时为空串
+const editingName = computed(() => (editing.value?.mode === 'edit' ? editing.value.name : ''))
+const editingProfile = computed(
+  () => profiles.value.find((profile) => profile.name === editingName.value) ?? null,
 )
 const otherProfiles = computed(() => profiles.value.filter((profile) => profile.name !== selected.value))
 const canDelete = computed(
@@ -100,7 +100,7 @@ const loadProfiles = async () => {
       selected.value = defaultProfile.value || profiles.value[0]?.name || ''
     }
     // 正在编辑或删除的档案已经不存在了，就退出对应的界面
-    if (editing.value?.mode === 'edit' && !profiles.value.some((profile) => profile.name === editing.value?.name)) {
+    if (editingName.value && !profiles.value.some((profile) => profile.name === editingName.value)) {
       editing.value = null
     }
     if (deleting.value && !profiles.value.some((profile) => profile.name === deleting.value?.name)) {
@@ -186,8 +186,10 @@ const onFormSaved = (name: string) => {
 const removeModel = async (profile: ModelProfileItem, model: string) => {
   const models = localProfileModels(profile).filter((item) => item !== model)
   if (models.length === 0) return
-  const keepsDefault = profile.defaultModel !== model && !(profile.model === model && !profile.defaultModel)
-  await saveProfile(profile.name, { models, defaultModel: keepsDefault ? (profile.defaultModel ?? model) : models[0] })
+  // list 里的 model 是解析后生效的模型；只允许移除非默认模型，所以默认模型保持不变
+  const keepsDefault = profile.model !== model
+  const currentDefault = profile.defaultModel ?? profile.model ?? models[0]
+  await saveProfile(profile.name, { models, defaultModel: keepsDefault ? currentDefault : models[0] })
 }
 
 const removeProfile = async () => {

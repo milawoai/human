@@ -1,21 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 // @ts-expect-error Node strip-types needs a .ts extension.
-import {
-  connectionTestMessage,
-  diffLines,
-  failureMessage,
-  formatFileMode,
-  formCapabilities,
-  formIssues,
-  formToProfile,
-  localModels,
-  profileToForm,
-  secretStatusLabel,
-  summarizeDiff,
-  type ModelProfileItem,
-  type SecretEntry,
-} from './modelConfig.ts'
+import { connectionTestMessage, diffLines, failureMessage, formatFileMode, formCapabilities, formIssues, formToProfile, localModels, profileToForm, secretStatusLabel, summarizeDiff } from './modelConfig.ts'
+import type { ModelProfileItem, SecretEntry } from './modelConfig.ts'
 
 const profile = (overrides: Partial<ModelProfileItem> = {}): ModelProfileItem => ({
   name: 'alpha',
@@ -88,7 +75,7 @@ test('form to draft sends only whitelisted fields and marks cleared numbers with
 })
 
 test('OAuth profiles keep their provider and connection settings out of the form', () => {
-  const oauth = profile({ kind: 'oauth', provider: 'openai-codex', auth: { type: 'oauth', provider: 'openai-codex' } } as ModelProfileItem)
+  const oauth: ModelProfileItem = { ...profile(), kind: 'oauth', provider: 'openai-codex' }
   const capabilities = formCapabilities(oauth)
   assert.deepEqual(capabilities, { connectionEditable: false, providerEditable: false })
   const draft = formToProfile({ ...profileToForm(oauth), provider: 'changed', baseUrl: 'https://changed.invalid' }, capabilities)
