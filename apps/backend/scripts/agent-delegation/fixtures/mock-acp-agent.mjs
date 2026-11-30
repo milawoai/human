@@ -5,7 +5,10 @@ const input = createInterface({ input: process.stdin });
 const pendingPrompts = new Map();
 const sessions = new Set();
 
-if (process.argv.includes('--exit-early')) process.exit(23);
+if (process.argv.includes('--exit-early')) {
+  process.stderr.write('fixture-private-error\n');
+  process.exit(23);
+}
 
 function send(message) {
   process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);
@@ -25,7 +28,7 @@ input.on('line', line => {
       error(message.id, -32602, 'ACP v1 is required');
       return;
     }
-    send({ id: message.id, result: {
+    const response = { id: message.id, result: {
       protocolVersion: 1,
       agentInfo: { name: 'human-acp-fixture', version: '0.1.0' },
       agentCapabilities: {
@@ -33,11 +36,17 @@ input.on('line', line => {
         modelCatalogFetchDisabled: process.env.OPENCODE_DISABLE_MODELS_FETCH === '1',
       },
       authMethods: [],
-    } });
+    } };
+    if (process.argv.includes('--delay-initialize')) setTimeout(() => send(response), 5_500);
+    else send(response);
     return;
   }
 
   if (message.method === 'session/new') {
+    if (process.argv.includes('--fail-session-new')) {
+      error(message.id, -32000, `fixture startup failed at ${message.params?.cwd} with credential=sk-test-secret`);
+      return;
+    }
     if (!path.isAbsolute(message.params?.cwd) || !Array.isArray(message.params?.mcpServers)
       || message.params.mcpServers.length !== 0) {
       error(message.id, -32602, 'Expected an absolute empty temp workspace and no MCP servers');

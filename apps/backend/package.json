@@ -19,6 +19,8 @@
     "verify:companion-conversation": "ts-node -r tsconfig-paths/register scripts/companion-conversation-smoke.ts",
     "verify:agent-delegation:wire": "node scripts/agent-delegation/acp-wire-smoke.mjs",
     "verify:agent-delegation:opencode": "node scripts/agent-delegation/opencode-acp-smoke.mjs",
+    "verify:agent-delegation:codex": "node scripts/agent-delegation/codex-acp-smoke.mjs",
+    "verify:agent-delegation:probe-tests": "node --test scripts/agent-delegation/opencode-acp-smoke.test.mjs scripts/agent-delegation/codex-acp-smoke.test.mjs",
     "verify:brain-init-config": "ts-node scripts/brain-init-config-smoke.ts",
     "verify:model-config-profiles": "ts-node scripts/model-config-profiles-smoke.ts",
     "verify:model-config-admin": "ts-node -r tsconfig-paths/register scripts/model-config-admin-smoke.ts",
