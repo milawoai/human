@@ -47,6 +47,7 @@ export class AgentDelegationExecutor implements JobExecutor<'agent-delegation'> 
         });
       });
       await client.start();
+      if (profile.authenticationMethodId) await client.authenticate(profile.authenticationMethodId);
       assertGrant();
       sessionId = await client.newSession(cwd);
       if (signal.aborted) return { outcome: 'cancelled' };

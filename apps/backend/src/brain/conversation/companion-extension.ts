@@ -4,7 +4,7 @@ import { speechDisplayMessage, speechSystemPrompt, splitSpeechSummary } from '..
 
 export interface CompanionDelegationRequest {
   toolCallId: string;
-  agentId?: 'claude-code' | 'opencode';
+  agentId?: 'claude-code' | 'opencode' | 'zcode';
   projectPath: string;
   task: string;
 }
@@ -39,13 +39,13 @@ export function createCompanionExtension(turn: CompanionTurnContext): InlineExte
       api.registerTool({
         name: 'human_agent_delegate',
         label: '委派子 Agent 分析',
-        description: '对用户明确指定的本机工程执行只读代码分析。用户指定 OpenCode 时使用 OpenCode，否则默认 Claude Code。适用于读取工程目录、梳理入口/模块/调用逻辑；普通知识问答不要调用。只能读取，不能编辑、运行命令或提交变更。',
-        promptSnippet: '需要检查用户本机工程时，可指定 Claude Code 或 OpenCode 子 Agent 只读分析；任务会在后台运行。',
+        description: '对用户明确指定的本机工程执行只读代码分析。用户指定 OpenCode 或 ZCode 时选择对应 Agent，未指定时使用 Claude Code。适用于读取工程目录、梳理入口/模块/调用逻辑；普通知识问答不要调用。只能读取，不能编辑、运行命令或提交变更。',
+        promptSnippet: '需要检查用户本机工程时，可指定 Claude Code、OpenCode 或 ZCode 子 Agent 只读分析；任务会在后台运行。',
         parameters: Type.Object({
           projectPath: Type.String({ minLength: 1, maxLength: 4096, description: '用户明确指定的工程绝对路径' }),
           task: Type.String({ minLength: 1, maxLength: 4000, description: '要回答的工程分析问题' }),
           agentId: Type.Optional(Type.Union([
-            Type.Literal('claude-code'), Type.Literal('opencode'),
+            Type.Literal('claude-code'), Type.Literal('opencode'), Type.Literal('zcode'),
           ], { description: '用户明确指定的 Agent；未指定时使用 Claude Code' })),
         }),
         async execute(toolCallId, params) {

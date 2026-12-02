@@ -55,6 +55,18 @@ export async function verifyGenericAcpClient(): Promise<void> {
   }
   console.log('PASS: ACP errors retain safe detail while redacting credential patterns');
 
+  const authCwd = await mkdtemp(path.join(os.tmpdir(), 'human-acp-auth-'));
+  const authClient = new AcpClient({ ...profile(['--auth-test']), authenticationMethodId: 'fixture-credentials' }, authCwd);
+  try {
+    await authClient.start();
+    await authClient.authenticate('fixture-credentials');
+    await assert.rejects(authClient.authenticate('unadvertised'), /did not advertise authentication method/);
+  } finally {
+    await authClient.stop();
+    await rm(authCwd, { recursive: true, force: true });
+  }
+  console.log('PASS: ACP profile authentication runs only for a method advertised at initialize');
+
   const permissionCwd = await mkdtemp(path.join(os.tmpdir(), 'human-acp-permission-'));
   const permissionClient = new AcpClient(profile(['--permission-test']), permissionCwd, async (method, params) => {
     assert.equal(method, 'session/request_permission');

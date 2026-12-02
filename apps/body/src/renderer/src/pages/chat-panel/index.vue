@@ -940,7 +940,7 @@ onUnmounted(() => {
           <article v-for="job in delegationJobs" :key="job.jobId" class="delegation-job-card">
             <header class="delegation-job-header">
               <div>
-                <strong>{{ job.agentId === 'claude-code' ? 'Claude Code 工程分析' : job.agentId === 'opencode' ? 'OpenCode 工程分析' : job.agentId }}</strong>
+                <strong>{{ job.agentId === 'claude-code' ? 'Claude Code 工程分析' : job.agentId === 'opencode' ? 'OpenCode 工程分析' : job.agentId === 'zcode' ? 'ZCode 工程分析' : job.agentId }}</strong>
                 <span class="delegation-job-state" :class="`state-${job.state}`" role="status">
                   {{ jobStateLabel(job.state) }}<template v-if="job.progress"> · {{ job.progress }}</template>
                 </span>

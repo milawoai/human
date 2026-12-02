@@ -10,6 +10,7 @@ export class AcpClient {
   private readonly transport: AcpStdioTransport;
   private activeSessionId?: string;
   private currentText?: string[];
+  private advertisedAuthMethodIds = new Set<string>();
 
   constructor(profile: AcpAgentProfile, cwd: string, onAgentRequest?: AcpAgentRequestHandler) {
     this.profile = profile;
@@ -28,6 +29,18 @@ export class AcpClient {
     });
     const version = (response as { protocolVersion?: number } | undefined)?.protocolVersion;
     if (version !== 1) throw new Error('ACP Agent did not negotiate protocol v1');
+    const methods = (response as { authMethods?: unknown } | undefined)?.authMethods;
+    this.advertisedAuthMethodIds = new Set(Array.isArray(methods)
+      ? methods.flatMap(method => method && typeof method === 'object'
+        && typeof (method as { id?: unknown }).id === 'string' ? [(method as { id: string }).id] : [])
+      : []);
+  }
+
+  async authenticate(methodId: string): Promise<void> {
+    if (!this.advertisedAuthMethodIds.has(methodId)) {
+      throw new Error(`ACP Agent did not advertise authentication method ${methodId}`);
+    }
+    await this.transport.request('authenticate', { methodId });
   }
 
   async newSession(cwd: string): Promise<string> {

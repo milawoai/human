@@ -277,7 +277,7 @@ export class CompanionRuntimeService implements OnModuleDestroy {
   }
 
   private explicitlyRequestsAgentDelegation(userText: string): boolean {
-    const namesAgent = /claude\s*code|open\s*code|子\s*agent|子代理/i.test(userText);
+    const namesAgent = /claude\s*code|open\s*code|z\s*code|子\s*agent|子代理/i.test(userText);
     const asksDelegation = /调用|委派|交给|使用|让.{0,12}(?:分析|检查|读取)/i.test(userText);
     return namesAgent && asksDelegation;
   }
@@ -321,7 +321,7 @@ export class CompanionRuntimeService implements OnModuleDestroy {
       active.delegatedJobs.push(delegatedJob);
       active.onEvent?.({
         type: 'delegation',
-        content: `已交给 Claude Code 分析，任务 ${delegatedJob.jobId}。完成后结果会显示在此会话。`,
+        content: `已交给 ${delegationAgentName(delegatedJob.agentId)} 分析，任务 ${delegatedJob.jobId}。完成后结果会显示在此会话。`,
         delegatedJob,
       });
     }
@@ -358,4 +358,11 @@ export class CompanionRuntimeService implements OnModuleDestroy {
       ? message.content.filter((part: any) => part.type === 'text').map((part: any) => part.text ?? '').join('')
       : '';
   }
+}
+
+function delegationAgentName(agentId: string): string {
+  if (agentId === 'claude-code') return 'Claude Code';
+  if (agentId === 'opencode') return 'OpenCode';
+  if (agentId === 'zcode') return 'ZCode';
+  return agentId;
 }

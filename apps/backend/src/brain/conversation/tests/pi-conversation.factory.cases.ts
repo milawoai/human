@@ -72,11 +72,9 @@ export async function runPiConversationFactoryCases(): Promise<void> {
     assert.deepStrictEqual(opened.session.getCallableToolNames(), ['human_agent_delegate']);
     const delegateTool = opened.session.getToolDefinition('human_agent_delegate');
     assert.ok(delegateTool, 'the explicitly injected Human delegate tool must be registered');
-    assert.match(
-      opened.session.systemPrompt,
-      /明确要求调用 Claude Code、OpenCode.*必须调用 human_agent_delegate/,
-      'Pi must be instructed to honor explicit Agent delegation requests',
-    );
+    assert.match(opened.session.systemPrompt, /指定 ZCode 时选择 zcode/);
+    assert.match(opened.session.systemPrompt, /必须调用 human_agent_delegate/,
+      'Pi must be instructed to honor explicit Agent delegation requests');
     const toolResult = await delegateTool.execute(
       'call-visible-1',
       { projectPath: '/Users/zhou/sample-project', task: '只读分析入口和主要职责', agentId: 'opencode' } as any,
@@ -91,6 +89,15 @@ export async function runPiConversationFactoryCases(): Promise<void> {
       projectPath: '/Users/zhou/sample-project',
       task: '只读分析入口和主要职责',
     }]);
+    const zcodeResult = await delegateTool.execute(
+      'call-visible-zcode',
+      { projectPath: '/Users/zhou/sample-project', task: '只读分析工程结构', agentId: 'zcode' } as any,
+      undefined,
+      undefined,
+      {} as any,
+    );
+    assert.ok(JSON.stringify(zcodeResult).includes('job-visible-1'));
+    assert.equal(delegated[1].agentId, 'zcode');
     await opened.session.prompt('你好');
     assert.ok(JSON.stringify(contexts[0]).includes('REQUEST_ONLY_MEMORY'));
     const requestTools = ai.getCurrentTools((contexts[0] as any).messages);

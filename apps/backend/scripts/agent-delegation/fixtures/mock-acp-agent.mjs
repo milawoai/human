@@ -40,7 +40,9 @@ input.on('line', line => {
         loadSession: false,
         modelCatalogFetchDisabled: process.env.OPENCODE_DISABLE_MODELS_FETCH === '1',
       },
-      authMethods: [],
+      authMethods: process.argv.includes('--auth-test')
+        ? [{ id: 'fixture-credentials', name: 'Fixture credentials' }]
+        : [],
     } };
     if (process.argv.includes('--delay-initialize')) setTimeout(() => send(response), 5_500);
     else send(response);
@@ -59,6 +61,15 @@ input.on('line', line => {
     }
     sessions.add('fixture-session');
     send({ id: message.id, result: { sessionId: 'fixture-session' } });
+    return;
+  }
+
+  if (message.method === 'authenticate') {
+    if (!process.argv.includes('--auth-test') || message.params?.methodId !== 'fixture-credentials') {
+      error(message.id, -32602, 'Unknown fixture authentication method');
+      return;
+    }
+    send({ id: message.id, result: {} });
     return;
   }
 

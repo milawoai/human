@@ -24,7 +24,7 @@ export async function runCompanionRuntimeCases(): Promise<void> {
       if (promptCount === 1 && this.activeToolNames.includes('human_agent_delegate')) {
         await turnContext.delegateAnalysis({
           toolCallId: 'tool-call-1',
-          agentId: 'opencode',
+          agentId: 'zcode',
           projectPath: '/Users/zhou/sample-project',
           task: '梳理项目入口和主要职责',
         });
@@ -49,7 +49,7 @@ export async function runCompanionRuntimeCases(): Promise<void> {
   const jobsHost = {
     submit(input: unknown) {
       submittedJobs.push(input);
-      return { job: { jobId: 'job-visible-1', state: 'accepted', agentId: 'opencode' }, reused: false };
+      return { job: { jobId: 'job-visible-1', state: 'accepted', agentId: 'zcode' }, reused: false };
     },
   };
   const routerCalls: any[] = [];
@@ -77,15 +77,16 @@ export async function runCompanionRuntimeCases(): Promise<void> {
 
   const first = await runtime.ask({
     conversationId: 'conversation-1', requestId: 'request-1',
-    question: '请调用 OpenCode 子 Agent，只读分析 /Users/zhou/sample-project', memoryText: '临时记忆',
+    question: '请调用 ZCode 子 Agent，只读分析 /Users/zhou/sample-project', memoryText: '临时记忆',
   }, event => events.push(event));
   assert.strictEqual(first.answer, '可见回答。');
   assert.deepStrictEqual(first.delegatedJobs, [{
-    jobId: 'job-visible-1', state: 'accepted', agentId: 'opencode', reused: false,
+    jobId: 'job-visible-1', state: 'accepted', agentId: 'zcode', reused: false,
   }]);
   assert.strictEqual(events.some(event => event.type === 'delegation' && event.delegatedJob.jobId === 'job-visible-1'), true);
+  assert.strictEqual(events.some(event => String(event.content).includes('已交给 ZCode 分析')), true);
   assert.strictEqual(submittedJobs[0].kind, 'agent-delegation');
-  assert.strictEqual(submittedJobs[0].spec.agentId, 'opencode');
+  assert.strictEqual(submittedJobs[0].spec.agentId, 'zcode');
   assert.strictEqual(submittedJobs[0].spec.mode, 'read-only');
   assert.strictEqual(submittedJobs[0].spec.cwd, '.');
   assert.match(submittedJobs[0].idempotencyKey, /^companion-agent-[a-f0-9]{64}$/);

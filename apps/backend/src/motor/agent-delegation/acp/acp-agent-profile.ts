@@ -10,6 +10,7 @@ export interface AcpAgentProfile {
   args: readonly string[];
   env: Readonly<Record<string, string>>;
   sessionMeta?: Readonly<Record<string, unknown>>;
+  authenticationMethodId?: string;
   nativeConfigMode: 'user' | 'isolated';
   nativeCapabilities: readonly ('mcp' | 'skills')[];
 }
@@ -23,6 +24,8 @@ export function validateAcpAgentProfile(profile: AcpAgentProfile): AcpAgentProfi
     || !profile.env || Object.values(profile.env).some(value => typeof value !== 'string' || value.includes('\0'))
     || (profile.sessionMeta !== undefined && (!profile.sessionMeta || typeof profile.sessionMeta !== 'object'
       || Array.isArray(profile.sessionMeta)))
+    || (profile.authenticationMethodId !== undefined
+      && !/^[a-z][a-z0-9-]{0,63}$/.test(profile.authenticationMethodId))
     || !['user', 'isolated'].includes(profile.nativeConfigMode)
     || !Array.isArray(profile.nativeCapabilities)
     || profile.nativeCapabilities.some(capability => !['mcp', 'skills'].includes(capability))) {
