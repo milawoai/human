@@ -241,7 +241,7 @@ export class CompanionRuntimeService implements OnModuleDestroy {
       : [];
     if (this.explicitlyRequestsAgentDelegation(userText) && callableToolNames.includes('human_agent_delegate')) {
       session.setActiveToolsByName(['human_agent_delegate']);
-      this.logger.log('[Pi companion] explicit Claude delegation requested; delegate tool enabled');
+      this.logger.log('[Pi companion] explicit Agent delegation requested; delegate tool enabled');
       return;
     }
     const router = this.toolRouter;
@@ -255,7 +255,7 @@ export class CompanionRuntimeService implements OnModuleDestroy {
           {
             toolId: 'human_agent_delegate',
             category: 'agent-delegation',
-            description: '将用户明确指定的本机工程分析任务交给 Claude Code，只读分析并返回报告。',
+            description: '将用户明确指定的本机工程分析任务交给可用的 Claude Code 或 OpenCode profile，只读分析并返回报告。',
           },
           {
             toolId: 'companion_response',
@@ -277,7 +277,7 @@ export class CompanionRuntimeService implements OnModuleDestroy {
   }
 
   private explicitlyRequestsAgentDelegation(userText: string): boolean {
-    const namesAgent = /claude\s*code|子\s*agent|子代理/i.test(userText);
+    const namesAgent = /claude\s*code|open\s*code|子\s*agent|子代理/i.test(userText);
     const asksDelegation = /调用|委派|交给|使用|让.{0,12}(?:分析|检查|读取)/i.test(userText);
     return namesAgent && asksDelegation;
   }
@@ -299,7 +299,7 @@ export class CompanionRuntimeService implements OnModuleDestroy {
       idempotencyKey: `companion-agent-${idempotencyDigest}`,
       kind: 'agent-delegation',
       spec: {
-        agentId: 'claude-code',
+        agentId: request.agentId ?? 'claude-code',
         mode: 'read-only',
         cwd: '.',
         prompt: [

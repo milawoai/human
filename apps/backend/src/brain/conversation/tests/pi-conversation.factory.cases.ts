@@ -74,12 +74,12 @@ export async function runPiConversationFactoryCases(): Promise<void> {
     assert.ok(delegateTool, 'the explicitly injected Human delegate tool must be registered');
     assert.match(
       opened.session.systemPrompt,
-      /明确要求调用 Claude Code.*必须调用 human_agent_delegate/,
-      'Pi must be instructed to honor explicit Claude delegation requests',
+      /明确要求调用 Claude Code、OpenCode.*必须调用 human_agent_delegate/,
+      'Pi must be instructed to honor explicit Agent delegation requests',
     );
     const toolResult = await delegateTool.execute(
       'call-visible-1',
-      { projectPath: '/Users/zhou/sample-project', task: '只读分析入口和主要职责' } as any,
+      { projectPath: '/Users/zhou/sample-project', task: '只读分析入口和主要职责', agentId: 'opencode' } as any,
       undefined,
       undefined,
       {} as any,
@@ -87,6 +87,7 @@ export async function runPiConversationFactoryCases(): Promise<void> {
     assert.ok(JSON.stringify(toolResult).includes('job-visible-1'));
     assert.deepStrictEqual(delegated, [{
       toolCallId: 'call-visible-1',
+      agentId: 'opencode',
       projectPath: '/Users/zhou/sample-project',
       task: '只读分析入口和主要职责',
     }]);

@@ -3,6 +3,7 @@ import { JobsHostService } from '@/motor/jobs/core/jobs-host.service';
 import { JobWorkspaceGrants } from '@/motor/jobs/core/workspace-grants';
 import { AcpAgentRegistry } from '@/motor/agent-delegation/acp/acp-agent-registry';
 import { createClaudeCodeProfile } from '@/motor/agent-delegation/acp/claude-code.profile';
+import { createOpenCodeProfile } from '@/motor/agent-delegation/acp/opencode-code.profile';
 import { AgentDelegationExecutor } from './agent-delegation-executor';
 
 @Injectable()
@@ -14,6 +15,8 @@ export class AgentDelegationWorkerService implements OnModuleInit {
     const profiles = new AcpAgentRegistry();
     try { profiles.register(createClaudeCodeProfile()); }
     catch { this.logger.warn('Claude ACP profile unavailable; Agent delegation submissions will be rejected'); }
+    try { profiles.register(createOpenCodeProfile()); }
+    catch { this.logger.warn('OpenCode ACP profile unavailable; OpenCode delegation submissions will be rejected'); }
     const grants = new JobWorkspaceGrants();
     this.host.registerAgentDelegationExecutor(new AgentDelegationExecutor(grants, profiles), profiles);
   }

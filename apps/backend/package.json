@@ -20,6 +20,7 @@
     "verify:agent-delegation:wire": "node scripts/agent-delegation/acp-wire-smoke.mjs",
     "verify:agent-delegation:host": "ts-node -r tsconfig-paths/register scripts/agent-delegation/acp-host-smoke.ts",
     "verify:agent-delegation:host:claude": "ts-node -r tsconfig-paths/register scripts/agent-delegation/claude-host-session-smoke.ts",
+    "verify:agent-delegation:host:opencode": "ts-node -r tsconfig-paths/register scripts/agent-delegation/opencode-host-session-smoke.ts",
     "verify:agent-delegation:opencode": "node scripts/agent-delegation/opencode-acp-smoke.mjs",
     "verify:agent-delegation:codex": "node scripts/agent-delegation/codex-acp-smoke.mjs",
     "verify:agent-delegation:claude": "node scripts/agent-delegation/claude-acp-smoke.mjs",
