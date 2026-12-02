@@ -933,6 +933,8 @@ onUnmounted(() => {
     color:var(--human-text-muted);
 }
 
+  /* 用户气泡的正文在 <pre> 里。组件自带的 .t-chat__text .t-chat__text--user pre 会给它单独上「次要文字色」，
+     只在父元素上写 color 压不过它：浅色主题下用户消息成了灰字压在同亮度的强调色气泡上，看不见。 */
   :deep(.t-chat__inner.user) {
     .t-chat__detail {
       background:var(--human-accent-strong);
@@ -941,7 +943,8 @@ onUnmounted(() => {
       overflow: hidden;
 }
 
-    .t-chat__text {
+    .t-chat__text,
+    .t-chat__text .t-chat__text--user pre {
       color:var(--human-on-accent);
 }
 }
