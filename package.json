@@ -9,7 +9,7 @@
     "lint": "turbo run lint",
     "clean": "turbo run clean",
     "start:backend": "yarn workspace backend start:dev",
-    "start:electron": "yarn workspace electron_with_serve dev",
+    "start:electron": "node scripts/start-electron.mjs",
     "build:backend": "yarn workspace backend build",
     "build:electron": "yarn workspace electron_with_serve build",
     "verify:process-boundaries": "node scripts/verify-product-process-boundaries.cjs",
