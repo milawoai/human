@@ -101,8 +101,8 @@ export function installAppLogging(): void {
   })
 
   app.on('web-contents-created', (_event, contents) => {
-    contents.on('console-message', (_consoleEvent, details) => {
-      writeRendererConsole(details.level, details.sourceUrl, details.lineNumber, details.message)
+    contents.on('console-message', (_consoleEvent, level, message, lineNumber, sourceUrl) => {
+      writeRendererConsole(level, sourceUrl, lineNumber, message)
     })
     contents.on('render-process-gone', (_goneEvent, details) => {
       append({

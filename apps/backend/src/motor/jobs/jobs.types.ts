@@ -1,11 +1,17 @@
 export type JobState = 'accepted' | 'running' | 'awaiting_approval' | 'cancelling'
   | 'succeeded' | 'failed' | 'cancelled' | 'unknown';
 
-export interface SubmitJob {
-  idempotencyKey: string;
-  kind: 'pi-workspace';
-  spec: { prompt: string; workspaceId?: string; workspace?: string; cwd: string; profileName?: string };
+export interface PiWorkspaceSpec {
+  prompt: string; workspaceId?: string; workspace?: string; cwd: string; profileName?: string;
 }
+export interface AgentDelegationSpec {
+  agentId: string; mode: 'read-only'; prompt: string; workspaceId?: string; workspace?: string; cwd: string;
+}
+export type JobKind = 'pi-workspace' | 'agent-delegation';
+export type JobSpec = PiWorkspaceSpec | AgentDelegationSpec;
+export type SubmitJob =
+  | { idempotencyKey: string; kind: 'pi-workspace'; spec: PiWorkspaceSpec }
+  | { idempotencyKey: string; kind: 'agent-delegation'; spec: AgentDelegationSpec };
 
 export interface JobFailure { code: string; message: string }
 export interface JobProgress { message: string; completed?: number; total?: number }
@@ -14,7 +20,8 @@ export interface JobApproval extends JobApprovalTarget { approvalId: string; job
 export type JobApprovalDecision = 'once' | 'directory' | 'deny';
 export interface JobSnapshot {
   jobId: string;
-  kind: 'pi-workspace';
+  kind: JobKind;
+  agentId?: string;
   state: JobState;
   seq: number;
   createdAt: number;
@@ -35,13 +42,14 @@ export interface WorkerOutcome {
   error?: JobFailure;
 }
 
-export interface JobExecutor {
-  execute(spec: SubmitJob['spec'], context: {
+export type JobExecutionContext = {
     jobId: string;
     signal: AbortSignal;
     progress(update: JobProgress): Promise<void>;
     approve?(target: JobApprovalTarget): Promise<boolean>;
-  }): Promise<WorkerOutcome>;
+  };
+export interface JobExecutor<K extends JobKind = JobKind> {
+  execute(spec: Extract<SubmitJob, { kind: K }>['spec'], context: JobExecutionContext): Promise<WorkerOutcome>;
 }
 
 /** Internal identity: scope comes from the host, never from the submit payload. */

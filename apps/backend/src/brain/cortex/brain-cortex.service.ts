@@ -413,7 +413,8 @@ export class BrainCortexService implements OnModuleInit, InternalCommandHandler 
         event.type === 'think'
           ? TOPIC.BRAIN_CORTEX_ANSWER_STREAM_THINK
           : TOPIC.BRAIN_CORTEX_ANSWER_STREAM_CHUNK,
-        { requestId, content: event.content, source },
+        { requestId, content: event.content, source,
+          ...(event.delegatedJob ? { delegatedJob: event.delegatedJob } : {}) },
       ));
       this.publishEvent(TOPIC.BRAIN_CORTEX_ANSWER_COMPLETED, {
         requestId,

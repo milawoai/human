@@ -1,4 +1,9 @@
-import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy, Optional } from '@nestjs/common';
+import { createHash } from 'node:crypto';
+import { isAbsolute } from 'node:path';
+import { JobsHostService } from '@/motor/jobs/core/jobs-host.service';
+import type { CompanionDelegationJob, CompanionDelegationRequest } from './companion-extension';
+import { ToolRouterService } from '../basal-ganglia/tool-router.service';
 import { fallbackSpeechSummary, visibleSpeechAnswer } from '../speech/speech-summary';
 import { ConversationIndexStore } from './conversation-index.store';
 import { CompanionTurnContext } from './companion-extension';
@@ -16,8 +21,9 @@ export interface CompanionAskInput {
 }
 
 export interface CompanionRuntimeEvent {
-  type: 'think' | 'chunk';
+  type: 'think' | 'chunk' | 'delegation';
   content: string;
+  delegatedJob?: CompanionDelegationJob;
 }
 
 export interface CompanionAskResult {
@@ -26,6 +32,7 @@ export interface CompanionAskResult {
   think: string;
   answer: string;
   summary?: string;
+  delegatedJobs?: CompanionDelegationJob[];
   stopReason?: string;
   errorMessage?: string;
 }
@@ -45,6 +52,7 @@ interface ActiveRun {
   resolveSettled: () => void;
   onEvent?: (event: CompanionRuntimeEvent) => void;
   aborted: boolean;
+  delegatedJobs: CompanionDelegationJob[];
 }
 
 interface RuntimeEntry {
@@ -65,6 +73,8 @@ export class CompanionRuntimeService implements OnModuleDestroy {
   constructor(
     private readonly factory: PiConversationFactory,
     private readonly index: ConversationIndexStore,
+    private readonly jobsHost?: JobsHostService,
+    @Optional() private readonly toolRouter?: ToolRouterService,
   ) {}
 
   async ask(input: CompanionAskInput, onEvent?: (event: CompanionRuntimeEvent) => void): Promise<CompanionAskResult> {
@@ -109,6 +119,7 @@ export class CompanionRuntimeService implements OnModuleDestroy {
       resolveSettled,
       onEvent,
       aborted: false,
+      delegatedJobs: [],
     };
     entry.active = active;
     Object.assign(entry.turnContext, {
@@ -125,6 +136,7 @@ export class CompanionRuntimeService implements OnModuleDestroy {
       entry?.session.abort();
     }, timeoutMs);
     try {
+      await this.routeDelegationTool(input.question, entry.session);
       await entry.session.prompt(input.question);
       await active.settled;
       if (timedOut) throw new CompanionRuntimeError('CONVERSATION_TIMEOUT', 'Conversation request timed out');
@@ -151,6 +163,7 @@ export class CompanionRuntimeService implements OnModuleDestroy {
         think: active.think.trim(),
         answer,
         summary,
+        delegatedJobs: [...active.delegatedJobs],
         stopReason: finalMessage?.stopReason,
       };
     } catch (error) {
@@ -198,7 +211,9 @@ export class CompanionRuntimeService implements OnModuleDestroy {
   }
 
   private async openRuntime(input: CompanionAskInput, profileKey: string): Promise<RuntimeEntry> {
-    const turnContext: CompanionTurnContext = {};
+    const turnContext: CompanionTurnContext = this.jobsHost
+      ? { delegateAnalysis: request => this.submitDelegatedAnalysis(input.conversationId, request) }
+      : {};
     const opened = await this.factory.open({
       conversationId: input.conversationId,
       profileName: input.profileName,
@@ -211,9 +226,106 @@ export class CompanionRuntimeService implements OnModuleDestroy {
       unsubscribe: () => {},
       dispose: opened.dispose,
     };
+    const callableToolNames = typeof opened.session.getCallableToolNames === 'function'
+      ? opened.session.getCallableToolNames()
+      : [];
+    this.logger.log(`[Pi companion] session tools=${callableToolNames.join(',') || 'none'}`);
     entry.unsubscribe = opened.session.subscribe((event: any) => this.handleSessionEvent(entry, event));
     this.runtimes.set(input.conversationId, entry);
     return entry;
+  }
+
+  private async routeDelegationTool(userText: string, session: any): Promise<void> {
+    const callableToolNames: string[] = typeof session.getCallableToolNames === 'function'
+      ? session.getCallableToolNames()
+      : [];
+    if (this.explicitlyRequestsAgentDelegation(userText) && callableToolNames.includes('human_agent_delegate')) {
+      session.setActiveToolsByName(['human_agent_delegate']);
+      this.logger.log('[Pi companion] explicit Claude delegation requested; delegate tool enabled');
+      return;
+    }
+    const router = this.toolRouter;
+    if (!router) return;
+    const mode = router.getMode();
+    if (mode === 'off') return;
+    try {
+      const decision = await router.decide({
+        userText,
+        candidates: [
+          {
+            toolId: 'human_agent_delegate',
+            category: 'agent-delegation',
+            description: '将用户明确指定的本机工程分析任务交给 Claude Code，只读分析并返回报告。',
+          },
+          {
+            toolId: 'companion_response',
+            category: 'conversation',
+            description: '直接基于对话上下文回答，不访问本机工程文件。',
+          },
+        ],
+      });
+      this.logger.log(`[Pi companion] tool route mode=${decision.mode} selected=${decision.selectedToolIds.join(',') || 'none'}`);
+      if (decision.mode === 'active') {
+        session.setActiveToolsByName(decision.selectedToolIds.includes('human_agent_delegate')
+          ? ['human_agent_delegate']
+          : []);
+      }
+    } catch (error) {
+      if (mode === 'active') session.setActiveToolsByName([]);
+      this.logger.warn(`Companion tool routing failed; mode=${mode}; delegation ${mode === 'active' ? 'disabled' : 'left to Pi'}`);
+    }
+  }
+
+  private explicitlyRequestsAgentDelegation(userText: string): boolean {
+    const namesAgent = /claude\s*code|子\s*agent|子代理/i.test(userText);
+    const asksDelegation = /调用|委派|交给|使用|让.{0,12}(?:分析|检查|读取)/i.test(userText);
+    return namesAgent && asksDelegation;
+  }
+
+  private async submitDelegatedAnalysis(
+    conversationId: string,
+    request: CompanionDelegationRequest,
+  ): Promise<CompanionDelegationJob> {
+    if (!this.jobsHost) throw new Error('Agent delegation Job host is unavailable');
+    if (!isAbsolute(request.projectPath)) throw new Error('项目路径必须是绝对路径');
+    const projectPath = request.projectPath.trim();
+    const task = request.task.trim();
+    if (!projectPath || !task) throw new Error('项目路径和分析任务不能为空');
+
+    const idempotencyDigest = createHash('sha256')
+      .update(`${conversationId}\0${request.toolCallId}`)
+      .digest('hex');
+    const submitted = this.jobsHost.submit({
+      idempotencyKey: `companion-agent-${idempotencyDigest}`,
+      kind: 'agent-delegation',
+      spec: {
+        agentId: 'claude-code',
+        mode: 'read-only',
+        cwd: '.',
+        prompt: [
+          '请对用户指定的工程进行只读代码分析。只读取理解问题所需的文件，不修改文件、不运行命令。',
+          `工程路径：${projectPath}`,
+          `用户问题：${task}`,
+          '请用中文给出有依据的分析，注明关键文件路径；如果读取受限或证据不足，请明确说明。',
+        ].join('\n\n'),
+      },
+    });
+    const delegatedJob: CompanionDelegationJob = {
+      jobId: submitted.job.jobId,
+      state: submitted.job.state,
+      agentId: submitted.job.agentId ?? 'claude-code',
+      reused: submitted.reused,
+    };
+    const active = this.runtimes.get(conversationId)?.active;
+    if (active && !active.delegatedJobs.some(job => job.jobId === delegatedJob.jobId)) {
+      active.delegatedJobs.push(delegatedJob);
+      active.onEvent?.({
+        type: 'delegation',
+        content: `已交给 Claude Code 分析，任务 ${delegatedJob.jobId}。完成后结果会显示在此会话。`,
+        delegatedJob,
+      });
+    }
+    return delegatedJob;
   }
 
   private handleSessionEvent(entry: RuntimeEntry, event: any): void {

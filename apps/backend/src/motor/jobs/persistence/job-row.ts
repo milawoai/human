@@ -2,7 +2,7 @@ import type { JobSnapshot, JobState, SubmitJob } from '../jobs.types';
 
 export interface JobRow {
   job_id: string; scope_key: string; idempotency_key: string; spec_hash: string;
-  spec_json: string; state: JobState; seq: number; owner_instance_id: string;
+  spec_json: string; kind: SubmitJob['kind']; state: JobState; seq: number; owner_instance_id: string;
   created_at: number; started_at: number | null; finished_at: number | null;
   cancel_requested_at: number | null; progress_json: string | null;
   result_ref: string | null; error_json: string | null; reason: string | null;
@@ -10,7 +10,8 @@ export interface JobRow {
 
 export function jobSnapshot(row: JobRow): JobSnapshot {
   return {
-    jobId: row.job_id, kind: 'pi-workspace', state: row.state, seq: row.seq,
+    jobId: row.job_id, kind: row.kind, state: row.state, seq: row.seq,
+    ...(row.kind === 'agent-delegation' ? { agentId: JSON.parse(row.spec_json).agentId as string } : {}),
     createdAt: row.created_at,
     ...(row.started_at === null ? {} : { startedAt: row.started_at }),
     ...(row.finished_at === null ? {} : { finishedAt: row.finished_at }),

@@ -1,6 +1,6 @@
 import type { LlmService } from '../../language-center/llm.service';
 import type { ProviderAuthService } from '../../language-center/provider-auth.service';
-import type { JobExecutor, SubmitJob, WorkerOutcome } from '@/motor/jobs/jobs.types';
+import type { JobExecutor, PiWorkspaceSpec, WorkerOutcome } from '@/motor/jobs/jobs.types';
 import { createJobWorkspaceTools } from './workspace-tools';
 import { JobWorkspaceGrants } from '@/motor/jobs/core/workspace-grants';
 import { WorkspacePolicy } from './workspace-policy';
@@ -8,12 +8,12 @@ import { workspaceWorkerResult } from './worker-result';
 
 const loadAgent = () => new Function('return import("@earendil-works/pi-agent-core")')() as Promise<typeof import('@earendil-works/pi-agent-core')>;
 
-export class PiWorkspaceExecutor implements JobExecutor {
+export class PiWorkspaceExecutor implements JobExecutor<'pi-workspace'> {
   constructor(private readonly grants: JobWorkspaceGrants,
     private readonly llm: Pick<LlmService, 'resolveModel' | 'streamSimple'>,
     private readonly auth: Pick<ProviderAuthService, 'resolveApiKey'>) {}
 
-  async execute(spec: SubmitJob['spec'], context: Parameters<JobExecutor['execute']>[1]): Promise<WorkerOutcome> {
+  async execute(spec: PiWorkspaceSpec, context: Parameters<JobExecutor<'pi-workspace'>['execute']>[1]): Promise<WorkerOutcome> {
     const { signal } = context;
     if (signal.aborted) return { outcome: 'cancelled' };
     if (!spec.workspaceId) throw new Error('Job workspace ID was not resolved by the host');

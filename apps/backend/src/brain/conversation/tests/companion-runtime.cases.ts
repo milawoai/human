@@ -12,12 +12,22 @@ export async function runCompanionRuntimeCases(): Promise<void> {
   let promptCount = 0;
   let aborted = false;
   const listeners = new Set<(event: any) => void>();
+  const submittedJobs: any[] = [];
   const session: any = {
     state: { messages: [] },
     sessionManager: { getSessionFile: () => '/managed/session.jsonl' },
+    setActiveToolsByName(names: string[]) { this.activeToolNames = names; },
+    getCallableToolNames() { return ['human_agent_delegate']; },
     subscribe(listener: (event: any) => void) { listeners.add(listener); return () => listeners.delete(listener); },
     async prompt() {
       promptCount += 1;
+      if (promptCount === 1 && this.activeToolNames.includes('human_agent_delegate')) {
+        await turnContext.delegateAnalysis({
+          toolCallId: 'tool-call-1',
+          projectPath: '/Users/zhou/sample-project',
+          task: '梳理项目入口和主要职责',
+        });
+      }
       if (promptCount === 2) await new Promise<void>((resolve) => { release = resolve; });
       const final = assistant('可见回答。');
       this.state.messages.push(final);
@@ -35,6 +45,20 @@ export async function runCompanionRuntimeCases(): Promise<void> {
     dispose() {},
   };
   let turnContext: Record<string, any> = {};
+  const jobsHost = {
+    submit(input: unknown) {
+      submittedJobs.push(input);
+      return { job: { jobId: 'job-visible-1', state: 'accepted', agentId: 'claude-code' }, reused: false };
+    },
+  };
+  const routerCalls: any[] = [];
+  const toolRouter = {
+    getMode: () => 'active',
+    async decide(options: unknown) {
+      routerCalls.push(options);
+      return { mode: 'active', selectedToolIds: ['companion_response'], scores: [], matchedHistoryIds: [], routerSource: 'fixture', latencyMs: 1 };
+    },
+  };
   const factory: any = {
     resolveProfileKey: async (profileName?: string) => profileName ?? 'default',
     open: async (input: any) => {
@@ -47,13 +71,26 @@ export async function runCompanionRuntimeCases(): Promise<void> {
     markAvailableCalls: 0,
     markAvailable() { this.markAvailableCalls += 1; },
   };
-  const runtime = new CompanionRuntimeService(factory, index);
+  const runtime = new CompanionRuntimeService(factory, index, jobsHost as any, toolRouter as any);
   const events: any[] = [];
 
   const first = await runtime.ask({
-    conversationId: 'conversation-1', requestId: 'request-1', question: '你好', memoryText: '临时记忆',
+    conversationId: 'conversation-1', requestId: 'request-1',
+    question: '请调用 Claude Code 子 Agent，只读分析 /Users/zhou/sample-project', memoryText: '临时记忆',
   }, event => events.push(event));
   assert.strictEqual(first.answer, '可见回答。');
+  assert.deepStrictEqual(first.delegatedJobs, [{
+    jobId: 'job-visible-1', state: 'accepted', agentId: 'claude-code', reused: false,
+  }]);
+  assert.strictEqual(events.some(event => event.type === 'delegation' && event.delegatedJob.jobId === 'job-visible-1'), true);
+  assert.strictEqual(submittedJobs[0].kind, 'agent-delegation');
+  assert.strictEqual(submittedJobs[0].spec.agentId, 'claude-code');
+  assert.strictEqual(submittedJobs[0].spec.mode, 'read-only');
+  assert.strictEqual(submittedJobs[0].spec.cwd, '.');
+  assert.match(submittedJobs[0].idempotencyKey, /^companion-agent-[a-f0-9]{64}$/);
+  assert.ok(submittedJobs[0].spec.prompt.includes('/Users/zhou/sample-project'));
+  assert.strictEqual(routerCalls.length, 0, 'an explicit user request must not be overridden by the probabilistic router');
+  assert.deepStrictEqual(session.activeToolNames, ['human_agent_delegate']);
   assert.strictEqual(events.some(event => event.type === 'think' && event.content === '思考'), true);
   assert.strictEqual(events.some(event => String(event.content).includes('human_speech_summary')), false);
   assert.strictEqual(turnContext.memoryText, '临时记忆');

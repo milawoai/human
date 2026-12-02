@@ -21,6 +21,7 @@ import {
   submitCompanionQuestion,
   listAsrModels
 } from './impl/hearing'
+import { cancelAgentDelegationJob, getAgentDelegationJob, getAgentDelegationResult } from './impl/agent-jobs'
 
 export {
   startHearing,
@@ -40,3 +41,5 @@ export {
   submitCompanionQuestion,
   listAsrModels
 }
+
+export { cancelAgentDelegationJob, getAgentDelegationJob, getAgentDelegationResult }

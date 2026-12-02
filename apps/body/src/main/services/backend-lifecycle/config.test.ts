@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { delimiter, join } from 'node:path'
 import test from 'node:test'
 // @ts-expect-error Node strip-types needs a .ts extension.
 import { resolveBackendConfig, backendTargets, captureBackendOverrides } from './config.ts'
 // @ts-expect-error Node strip-types needs a .ts extension.
 import { prepareDesktop, acquireDesktopInstance } from './desktop-startup.ts'
 // @ts-expect-error Node strip-types needs a .ts extension.
-import { attachJobWorkspaceCatalog } from './runtime-resolver.ts'
+import { attachJobWorkspaceCatalog, projectRoot, resolveRuntime } from './runtime-resolver.ts'
 
 test('legacy port migrates once, saved config wins and endpoints share one source', () => {
   const migrated = resolveBackendConfig(undefined, { nest_port: '13002' }, {}, [])
@@ -74,4 +77,15 @@ test('workspace catalog path is injected into owned Node only', () => {
   assert.deepEqual(attachJobWorkspaceCatalog('node', node, '/user/job-workspaces.json').env,
     { HUMAN_JOB_WORKSPACES_FILE: '/user/job-workspaces.json' })
   assert.equal(attachJobWorkspaceCatalog('python', python, '/user/job-workspaces.json').env, undefined)
+})
+
+test('pinned Volta Node runtime also exposes Volta command shims to the backend', () => {
+  const root = projectRoot(process.cwd())
+  const voltaHome = process.env.VOLTA_HOME || join(homedir(), '.volta')
+  const node = resolveRuntime('node', root, false)
+  const pinnedNode = join(voltaHome, 'tools', 'image', 'node', '22.19.0', 'bin', process.platform === 'win32' ? 'node.exe' : 'node')
+  if (!existsSync(pinnedNode)) return
+  assert.equal(node.executable, pinnedNode)
+  assert.ok(node.env?.PATH?.split(delimiter).includes(join(voltaHome, 'bin')),
+    'the owned backend must be able to resolve Volta-installed CLIs such as Claude Code')
 })

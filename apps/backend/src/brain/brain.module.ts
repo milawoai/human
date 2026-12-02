@@ -25,6 +25,7 @@ import { ToolRoutingLogStore } from './basal-ganglia/tool-routing-log.store';
 import { ToolRouterService } from './basal-ganglia/tool-router.service';
 import { JobsModule } from '../motor/jobs/jobs.module';
 import { PiWorkspaceWorkerService } from './agent/worker/pi-workspace-worker.service';
+import { AgentDelegationWorkerService } from './agent/worker/agent-delegation-worker.service';
 import { ConversationIndexStore } from './conversation/conversation-index.store';
 import { PiConversationFactory } from './conversation/pi-conversation.factory';
 import { CompanionRuntimeService } from './conversation/companion-runtime.service';
@@ -36,6 +37,7 @@ import { BrainConversationService } from './conversation/brain-conversation.serv
   imports: [NeuralModule, BrainLanguageCenterModule, MemoryModule, MotorToolRunnerModule, JobsModule],
   providers: [
     PiWorkspaceWorkerService,
+    AgentDelegationWorkerService,
     ConversationIndexStore,
     PiConversationFactory,
     CompanionRuntimeService,

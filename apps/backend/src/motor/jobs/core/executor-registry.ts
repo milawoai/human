@@ -4,9 +4,10 @@ import type { JobExecutor, SubmitJob } from '../jobs.types';
 export class JobExecutorRegistry {
   private readonly executors = new Map<SubmitJob['kind'], JobExecutor>();
 
-  register(kind: SubmitJob['kind'], executor: JobExecutor): void {
+  register<K extends SubmitJob['kind']>(kind: K, executor: JobExecutor<K>): void {
     if (this.executors.has(kind)) throw new JobError('JOB_EXECUTOR_CONFLICT', `Executor already registered for ${kind}`);
-    this.executors.set(kind, executor);
+    // The map is intentionally erased at runtime; the kind key is the dispatch discriminator.
+    this.executors.set(kind, executor as unknown as JobExecutor);
   }
 
   require(kind: SubmitJob['kind']): JobExecutor {

@@ -52,7 +52,15 @@ export async function runPiConversationFactoryCases(): Promise<void> {
 
   try {
     const factory = new PiConversationFactory(store, llm as any, auth as any, { root });
-    const activeTurn: CompanionTurnContext = { memoryText: 'REQUEST_ONLY_MEMORY', onSpeechSummary: (value: string | undefined) => { speechSummary = value ?? ''; } };
+    const delegated: unknown[] = [];
+    const activeTurn: CompanionTurnContext = {
+      memoryText: 'REQUEST_ONLY_MEMORY',
+      onSpeechSummary: (value: string | undefined) => { speechSummary = value ?? ''; },
+      delegateAnalysis: async (input) => {
+        delegated.push(input);
+        return { jobId: 'job-visible-1', state: 'accepted', agentId: 'claude-code' };
+      },
+    };
     const opened = await factory.open({
       conversationId: conversation.conversationId,
       profileName: 'old-model',
@@ -60,9 +68,36 @@ export async function runPiConversationFactoryCases(): Promise<void> {
     });
     assert.strictEqual(opened.profileKey, 'old-model');
     assert.strictEqual(opened.session.sessionManager.getSessionId(), conversation.conversationId);
-    assert.deepStrictEqual(opened.session.getActiveToolNames(), []);
+    assert.deepStrictEqual(opened.session.getActiveToolNames(), ['human_agent_delegate']);
+    assert.deepStrictEqual(opened.session.getCallableToolNames(), ['human_agent_delegate']);
+    const delegateTool = opened.session.getToolDefinition('human_agent_delegate');
+    assert.ok(delegateTool, 'the explicitly injected Human delegate tool must be registered');
+    assert.match(
+      opened.session.systemPrompt,
+      /明确要求调用 Claude Code.*必须调用 human_agent_delegate/,
+      'Pi must be instructed to honor explicit Claude delegation requests',
+    );
+    const toolResult = await delegateTool.execute(
+      'call-visible-1',
+      { projectPath: '/Users/zhou/sample-project', task: '只读分析入口和主要职责' } as any,
+      undefined,
+      undefined,
+      {} as any,
+    );
+    assert.ok(JSON.stringify(toolResult).includes('job-visible-1'));
+    assert.deepStrictEqual(delegated, [{
+      toolCallId: 'call-visible-1',
+      projectPath: '/Users/zhou/sample-project',
+      task: '只读分析入口和主要职责',
+    }]);
     await opened.session.prompt('你好');
     assert.ok(JSON.stringify(contexts[0]).includes('REQUEST_ONLY_MEMORY'));
+    const requestTools = ai.getCurrentTools((contexts[0] as any).messages);
+    assert.deepStrictEqual(
+      requestTools.map((tool: any) => tool.name),
+      ['human_agent_delegate'],
+      'the registered delegate tool must reach the actual Pi model request',
+    );
     assert.strictEqual(speechSummary, '', 'speech summary must default off');
     assert.strictEqual(JSON.stringify(opened.session.state.messages).includes('human_speech_summary'), false);
     activeTurn.speechSummaryEnabled = true;

@@ -12,12 +12,14 @@ import { configuredJobPromptMaxChars } from '../jobs.config';
 import { JobEvents } from '../neural/job-events';
 import type { JobExecutor } from '../jobs.types';
 import { parseSubmitJob } from './job-input';
+import type { AcpAgentRegistry } from '@/motor/agent-delegation/acp/acp-agent-registry';
 
 @Injectable()
 export class JobsHostService implements OnModuleInit, OnApplicationBootstrap, BeforeApplicationShutdown {
   private readonly logger = new Logger(JobsHostService.name);
   private readonly registry = new JobExecutorRegistry();
   private resolveWorkspace?: (workspaceId: string | undefined, workspace: string | undefined, cwd: string) => string;
+  private agentProfiles?: AcpAgentRegistry;
   private repository?: JobRepository;
   private owner?: JobOwner;
   private dispatcher?: JobDispatcher;
@@ -52,11 +54,17 @@ export class JobsHostService implements OnModuleInit, OnApplicationBootstrap, Be
     this.resolveWorkspace = resolveWorkspace;
   }
 
+  registerAgentDelegationExecutor(executor: JobExecutor<'agent-delegation'>, profiles: AcpAgentRegistry): void {
+    this.registry.register('agent-delegation', executor);
+    this.agentProfiles = profiles;
+  }
+
   onApplicationBootstrap(): void {
     if (this.failure) return;
     try {
       if (!this.resolveWorkspace) throw new JobError('JOB_NOT_READY', 'No Job workspace resolver/executor is registered');
       this.registry.require('pi-workspace');
+      if (this.agentProfiles) this.registry.require('agent-delegation');
       const recovered = this.owner!.acquire();
       this.owns = true;
       this.scopeKey = createHash('sha256').update(JSON.stringify([
@@ -75,6 +83,10 @@ export class JobsHostService implements OnModuleInit, OnApplicationBootstrap, Be
   submit(value: unknown) {
     this.ready();
     const input = parseSubmitJob(value, this.promptMaxChars);
+    if (input.kind === 'agent-delegation') {
+      if (!this.agentProfiles) throw new JobError('JOB_EXECUTOR_UNAVAILABLE', 'ACP Agent profiles are not configured');
+      this.agentProfiles.require(input.spec.agentId);
+    }
     const workspaceId = this.resolveWorkspace!(input.spec.workspaceId, input.spec.workspace, input.spec.cwd);
     const spec = { ...input.spec };
     delete spec.workspace;

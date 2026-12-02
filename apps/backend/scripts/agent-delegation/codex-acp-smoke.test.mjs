@@ -77,3 +77,16 @@ test('Codex ACP probe reports a sanitized session error detail', () => {
   assert.doesNotMatch(result.stderr, /sk-test-secret/);
   assert.doesNotMatch(result.stderr, /human-codex-acp-/);
 });
+
+test('real-cancel mode cancels the active ACP prompt after streaming starts', () => {
+  const result = spawnSync(process.execPath, [script, '--fixture', '--cancel-smoke'], {
+    cwd: path.dirname(script),
+    encoding: 'utf8',
+    timeout: 8_000,
+  });
+
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.match(result.stdout, /PASS: cancel request sent after assistant streaming began/);
+  assert.match(result.stdout, /PASS: active ACP prompt settled as cancelled/);
+  assert.match(result.stdout, /PASS: explicit cancel smoke mode/);
+});

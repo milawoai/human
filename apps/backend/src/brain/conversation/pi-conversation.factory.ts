@@ -21,9 +21,12 @@ export interface OpenPiConversationInput {
   turnContext?: CompanionTurnContext;
 }
 
-const COMPANION_PROMPT = [
+const companionPrompt = (hasDelegateTool: boolean) => [
   '你是 Human 的桌面陪伴助手。',
   '自然、简洁地回答用户；不要假装拥有未提供的工具或系统权限。',
+  hasDelegateTool
+    ? '当用户明确要求调用 Claude Code 或子 Agent，或要求读取其提供的本机工程路径时，必须调用 human_agent_delegate 工具；不要声称本会话没有该工具或文件访问能力。该工具只读分析并在后台运行，提交后告知用户任务已开始，具体结果会显示在任务卡中。'
+    : '',
 ].join('\n');
 
 const loadPi = (): Promise<typeof import('@earendil-works/pi-coding-agent')> =>
@@ -106,7 +109,7 @@ export class PiConversationFactory {
       noPromptTemplates: true,
       noThemes: true,
       noContextFiles: true,
-      systemPrompt: COMPANION_PROMPT,
+      systemPrompt: companionPrompt(Boolean(turnContext.delegateAnalysis)),
     });
     await resourceLoader.reload();
 
@@ -119,6 +122,7 @@ export class PiConversationFactory {
       modelRuntime: runtime,
       model: resolved.model,
       noTools: 'all',
+      tools: input.turnContext?.delegateAnalysis ? ['human_agent_delegate'] : [],
       resourceLoader,
       sessionManager,
       settingsManager,

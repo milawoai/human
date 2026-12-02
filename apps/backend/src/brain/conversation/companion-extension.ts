@@ -1,10 +1,25 @@
 import type { InlineExtension } from '@earendil-works/pi-coding-agent';
+import { Type } from '@sinclair/typebox';
 import { speechDisplayMessage, speechSystemPrompt, splitSpeechSummary } from '../speech/speech-summary';
+
+export interface CompanionDelegationRequest {
+  toolCallId: string;
+  projectPath: string;
+  task: string;
+}
+
+export interface CompanionDelegationJob {
+  jobId: string;
+  state: string;
+  agentId: string;
+  reused?: boolean;
+}
 
 export interface CompanionTurnContext {
   memoryText?: string;
   speechSummaryEnabled?: boolean;
   onSpeechSummary?: (summary: string | undefined) => void;
+  delegateAnalysis?: (input: CompanionDelegationRequest) => Promise<CompanionDelegationJob>;
 }
 
 function assistantText(message: any): string {
@@ -20,6 +35,30 @@ export function createCompanionExtension(turn: CompanionTurnContext): InlineExte
     name: 'human-companion',
     hidden: true,
     factory: (api) => {
+      api.registerTool({
+        name: 'human_agent_delegate',
+        label: '委派 Claude Code 分析',
+        description: '对用户明确指定的本机工程执行只读代码分析。适用于需要读取工程目录、梳理入口/模块/调用逻辑的请求；普通知识问答不要调用。只能读取，不能编辑、运行命令或提交变更。',
+        promptSnippet: '需要检查用户本机工程代码时，可委派 Claude Code 只读分析；工具会在后台运行并返回任务编号。',
+        parameters: Type.Object({
+          projectPath: Type.String({ minLength: 1, maxLength: 4096, description: '用户明确指定的工程绝对路径' }),
+          task: Type.String({ minLength: 1, maxLength: 4000, description: '要回答的工程分析问题' }),
+        }),
+        async execute(toolCallId, params) {
+          if (!turn.delegateAnalysis) {
+            return { content: [{ type: 'text', text: '本机工程委派服务尚未就绪。' }], details: undefined, isError: true };
+          }
+          const job = await turn.delegateAnalysis({
+            toolCallId,
+            projectPath: params.projectPath,
+            task: params.task,
+          });
+          return {
+            content: [{ type: 'text', text: `${job.agentId} 已受理只读分析任务，jobId=${job.jobId}。结果会显示在当前会话的任务卡中。` }],
+            details: job,
+          };
+        },
+      });
       api.on('context', (event) => {
         const memoryText = turn.memoryText?.trim();
         const speechPrompt = turn.speechSummaryEnabled === true

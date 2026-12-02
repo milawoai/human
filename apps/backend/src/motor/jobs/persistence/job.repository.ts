@@ -52,9 +52,9 @@ export class JobRepository {
         .get() as { n: number };
       if (count.n >= this.capacity) throw new JobError('JOB_CAPACITY', 'Job retention limit reached; explicit maintenance is required');
       const jobId = randomUUID();
-      this.db.prepare(`INSERT INTO motor_jobs (job_id, scope_key, idempotency_key, spec_hash, spec_json,
-        state, seq, owner_instance_id, created_at) VALUES (?, ?, ?, ?, ?, 'accepted', 1, ?, ?)`)
-        .run(jobId, scopeKey, input.idempotencyKey, request.specHash, JSON.stringify(input.spec), this.ownerInstanceId, now);
+      this.db.prepare(`INSERT INTO motor_jobs (job_id, scope_key, idempotency_key, spec_hash, spec_json, kind,
+        state, seq, owner_instance_id, created_at) VALUES (?, ?, ?, ?, ?, ?, 'accepted', 1, ?, ?)`)
+        .run(jobId, scopeKey, input.idempotencyKey, request.specHash, JSON.stringify(input.spec), input.kind, this.ownerInstanceId, now);
       return { job: jobSnapshot(this.row(scopeKey, jobId)), reused: false };
     });
   }

@@ -47,7 +47,7 @@ export function fallbackSpeechSummary(answer: string): string | undefined {
   if (validSpeechSummary(summary)) return summary;
 
   // A final conservative pass handles unusual punctuation from model output.
-  summary = summary.replace(/[<>`\n\r/\\#*]/g, ' ').replace(/\s+/g, ' ').trim();
+  summary = String(summary).replace(/[<>`\n\r/\\#*]/g, ' ').replace(/\s+/g, ' ').trim();
   return validSpeechSummary(summary) ? summary : undefined;
 }
 

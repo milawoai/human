@@ -5,11 +5,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DataSource } from 'typeorm';
 import { JobRepository } from '../src/motor/jobs/persistence/job.repository';
+import { jobDatabase } from '../src/motor/jobs/persistence/job-database';
 import { JobError } from '../src/motor/jobs/jobs.errors';
 import { raceJobAdmission } from './job-storage-race';
 
 const input = (key = 'key') => ({ idempotencyKey: key, kind: 'pi-workspace' as const,
   spec: { prompt: 'read public fixture', workspaceId: 'fixture-workspace', cwd: '.' } });
+const claudeInput = { idempotencyKey: 'claude-key', kind: 'agent-delegation' as const,
+  spec: { agentId: 'claude-code' as const, mode: 'read-only' as const, prompt: 'analyze public fixture',
+    workspaceId: 'fixture-workspace', cwd: '.' } };
 const errorCode = (code: string) => (e: unknown) => e instanceof JobError && e.code === code;
 
 async function main() {
@@ -76,6 +80,13 @@ async function main() {
     const second = other.submit('scope-b', input(), 40);
     assert.notEqual(second.job.jobId, first.job.jobId, 'same key in a different scope creates an independent job');
     other.transition('scope-b', second.job.jobId, 1, { type: 'cancel' }, 41);
+    const delegated = jobs.submit('scope-a', claudeInput, 42);
+    assert.equal(delegated.job.kind, 'agent-delegation');
+    assert.equal(delegated.job.agentId, 'claude-code');
+    assert.equal((await source.query('SELECT kind FROM motor_jobs WHERE job_id = ?', [delegated.job.jobId]))[0].kind, 'agent-delegation');
+    jobs.transition('scope-a', delegated.job.jobId, 1, { type: 'cancel' }, 43);
+    assert.equal((await source.query('SELECT version FROM motor_job_schema'))[0].version, 4,
+      'fresh Job databases use schema v4');
     assert.equal((await source.query('SELECT value FROM existing_fixture'))[0].value, 'preserved');
     await Promise.all(connections.map(s => s.destroy())); connections.length = 0;
     const reopened = new JobRepository(await connect(), 'owner-c'); reopened.initialize();
@@ -94,18 +105,57 @@ async function main() {
     const differentKeys = await raceJobAdmission(database, ['different-a', 'different-b']);
     assert.equal(differentKeys.filter(r => r.job && !r.reused).length, 1);
     assert.equal(differentKeys.filter(r => r.code === 'JOB_BUSY').length, 1, JSON.stringify(differentKeys));
-    assert.equal((await connections[0].query('SELECT count(*) AS n FROM motor_jobs'))[0].n, 4,
+    assert.equal((await connections[0].query('SELECT count(*) AS n FROM motor_jobs'))[0].n, 5,
       'the busy loser must not leave an accepted row');
     console.log('PASS: separate-process concurrent replay and single-slot competition');
 
     const schemaSource = connections[0];
     await schemaSource.query('UPDATE motor_job_schema SET version = 999');
     assert.throws(() => reopened.initialize(), errorCode('JOB_SCHEMA_INCOMPATIBLE'));
-    assert.equal((await schemaSource.query('SELECT count(*) AS n FROM motor_jobs'))[0].n, 4);
+    assert.equal((await schemaSource.query('SELECT count(*) AS n FROM motor_jobs'))[0].n, 5);
     await schemaSource.query('UPDATE motor_job_schema SET version = 1');
     await schemaSource.query('DROP INDEX motor_jobs_active_slot');
     assert.throws(() => reopened.initialize(), errorCode('JOB_SCHEMA_INCOMPATIBLE'));
     console.log('PASS: unsupported schema fails closed without deleting stored jobs');
+
+    const migrationSource = new DataSource({ type: 'better-sqlite3', database: join(directory, 'v3.db'), synchronize: false });
+    await migrationSource.initialize(); connections.push(migrationSource);
+    jobDatabase(migrationSource).exec(`CREATE TABLE motor_job_schema (singleton INTEGER PRIMARY KEY CHECK(singleton = 1), version INTEGER NOT NULL);
+      INSERT INTO motor_job_schema VALUES (1,3);
+      CREATE TABLE motor_jobs (
+        job_id TEXT PRIMARY KEY NOT NULL, scope_key TEXT NOT NULL, idempotency_key TEXT NOT NULL,
+        spec_hash TEXT NOT NULL, spec_json TEXT NOT NULL,
+        state TEXT NOT NULL CHECK(state IN ('accepted','running','awaiting_approval','cancelling','succeeded','failed','cancelled','unknown')),
+        seq INTEGER NOT NULL CHECK(seq >= 1), owner_instance_id TEXT NOT NULL,
+        created_at INTEGER NOT NULL, started_at INTEGER, finished_at INTEGER, cancel_requested_at INTEGER,
+        progress_json TEXT, result_ref TEXT, error_json TEXT, reason TEXT,
+        UNIQUE(scope_key, idempotency_key));
+      CREATE TABLE motor_job_results (
+        result_ref TEXT PRIMARY KEY NOT NULL, job_id TEXT NOT NULL UNIQUE REFERENCES motor_jobs(job_id),
+        report TEXT NOT NULL, evidence_json TEXT NOT NULL, created_at INTEGER NOT NULL);
+      CREATE INDEX motor_jobs_dispatch ON motor_jobs(state, created_at);
+      CREATE UNIQUE INDEX motor_jobs_active_slot ON motor_jobs((1)) WHERE state IN ('accepted','running','awaiting_approval','cancelling');
+      CREATE TABLE motor_job_approvals (
+        approval_id TEXT PRIMARY KEY NOT NULL, job_id TEXT NOT NULL REFERENCES motor_jobs(job_id),
+        job_seq INTEGER NOT NULL, operation TEXT NOT NULL CHECK(operation IN ('read','write','ls')),
+        canonical_path TEXT NOT NULL, workspace_root TEXT NOT NULL, reason TEXT,
+        status TEXT NOT NULL CHECK(status IN ('pending','approved','denied','expired','invalidated')),
+        created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, decided_at INTEGER, decision_source TEXT,
+        UNIQUE(job_id, job_seq));
+      CREATE TABLE motor_job_runtime (singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+        instance_id TEXT NOT NULL, deployment_id TEXT NOT NULL, pid INTEGER NOT NULL,
+        started_at TEXT NOT NULL, active INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+      INSERT INTO motor_jobs (job_id,scope_key,idempotency_key,spec_hash,spec_json,state,seq,owner_instance_id,created_at,started_at,finished_at,result_ref)
+        VALUES ('legacy-v3','scope-v3','key-v3','hash-v3','{"prompt":"legacy"}','succeeded',4,'owner-v3',1,2,3,'result-v3');
+      INSERT INTO motor_job_results VALUES ('result-v3','legacy-v3','legacy report','[{"path":"README.md"}]',3);`);
+    const migrated = new JobRepository(migrationSource, 'owner-v3');
+    migrated.initialize(); migrated.initialize();
+    assert.equal((await migrationSource.query('SELECT version FROM motor_job_schema'))[0].version, 4);
+    assert.equal(migrated.get('scope-v3', 'legacy-v3').kind, 'pi-workspace');
+    assert.equal(migrated.result('scope-v3', 'legacy-v3').report, 'legacy report');
+    assert.equal(migrated.result('scope-v3', 'legacy-v3').evidence[0].path, 'README.md');
+    assert.equal((await migrationSource.query('PRAGMA foreign_key_check')).length, 0);
+    console.log('PASS: v3-to-v4 migration preserves legacy jobs, results and foreign keys');
     console.log('Job storage: ALL GROUPS PASS (temporary SQLite only; no host ownership or Pi)');
   } finally {
     await Promise.all(connections.filter(s => s.isInitialized).map(s => s.destroy()));

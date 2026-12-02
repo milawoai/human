@@ -13,6 +13,7 @@ import { ProviderAuthService } from '../../language-center/provider-auth.service
 import { BrainCortexService } from '../../cortex/brain-cortex.service';
 import { MemoryService } from '../../hippocampus/memory.service';
 import { BrainSpeechService } from '../../speech/brain-speech.service';
+import { JobsHostService } from '@/motor/jobs/core/jobs-host.service';
 import { CONVERSATION_INDEX_DB_PATH, ConversationIndexStore } from '../conversation-index.store';
 import { PI_CONVERSATION_OPTIONS, PiConversationFactory } from '../pi-conversation.factory';
 import { CompanionRuntimeService } from '../companion-runtime.service';
@@ -42,6 +43,7 @@ export async function runConversationDiCases(): Promise<void> {
         { provide: ProviderAuthService, useValue: {} },
         { provide: MemoryService, useValue: {} },
         { provide: BrainSpeechService, useValue: {} },
+        { provide: JobsHostService, useValue: { submit() { throw new Error('not used by DI smoke'); } } },
         ConversationIndexStore,
         PiConversationFactory,
         CompanionRuntimeService,

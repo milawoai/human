@@ -217,6 +217,15 @@ export const defineHandlers = {
     submitCompanionQuestion: {
       desc: '会话窗口提交问题到通用问答入口'
     },
+    getAgentDelegationJob: {
+      desc: '读取会话中的 Claude 子 Agent 任务状态'
+    },
+    getAgentDelegationResult: {
+      desc: '读取 Claude 子 Agent 分析报告与证据'
+    },
+    cancelAgentDelegationJob: {
+      desc: '取消会话中的 Claude 子 Agent 任务'
+    },
     listAsrModels: {
       desc: '获取 ASR 模型列表'
     }

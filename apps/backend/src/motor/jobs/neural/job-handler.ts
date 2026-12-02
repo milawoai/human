@@ -44,7 +44,9 @@ export class JobHandler implements OnModuleInit {
       if (message.kind !== (query ? 'query' : 'command')) throw new JobError('JOB_INVALID_INPUT', 'Wrong message kind for Job operation');
       if (message.topic === TOPIC.MOTOR_JOB_SUBMIT) {
         const result = this.host.submit(message.payload);
-        return { success: true, data: { jobId: result.job.jobId, state: result.job.state, seq: result.job.seq, reused: result.reused } };
+        return { success: true, data: { jobId: result.job.jobId, kind: result.job.kind,
+          ...(result.job.agentId ? { agentId: result.job.agentId } : {}),
+          state: result.job.state, seq: result.job.seq, reused: result.reused } };
       }
       const payload = message.payload as { jobId?: unknown };
       if (!payload || typeof payload !== 'object' || Array.isArray(payload) || Object.keys(payload).some(key => key !== 'jobId')

@@ -5,6 +5,7 @@ import type { IpcProxy } from '@renderer/plugin/ipc'
 import Button from 'primevue/button'
 import { computed, inject, onMounted, onUnmounted, ref, nextTick } from 'vue'
 import { readSpeechPreference, saveSpeechPreference, playSessionSpeech } from '@shared/session-speech'
+import { readDelegationJobIds, rememberDelegationJobId, removeDelegationJobIds } from '@shared/delegationJobs'
 import {
   createFreshCompanionConversation,
   getConfirmedQuestionAction,
@@ -28,11 +29,25 @@ interface ChatMessage {
   reasoningContent?: string
 }
 
+interface DelegationJobCard {
+  jobId: string
+  state: string
+  agentId: string
+  progress?: string
+  report?: string
+  evidence?: Array<{ path: string; startLine?: number; endLine?: number; contentHash?: string }>
+  error?: string
+  canceling?: boolean
+}
+
 // ──────────────────────────────────────────────
 // 状态
 // ──────────────────────────────────────────────
 
 const messageList = ref<ChatMessage[]>([])
+const delegationJobs = ref<DelegationJobCard[]>([])
+const delegationJobsHidden = ref(false)
+const delegationJobsViewport = ref<HTMLElement | null>(null)
 const statusLabel = ref('等待提问')
 const chatInput = ref('')
 const errorMessage = ref('')
@@ -52,6 +67,10 @@ const speechNotice = ref('')
 let speechEpoch = 0
 let latestRequestId = ''
 let disposed = false
+const delegationPollTimers = new Map<string, ReturnType<typeof setTimeout>>()
+const delegationPollsInFlight = new Set<string>()
+const DELEGATION_JOB_STORAGE_KEY = 'human.chatPanel.delegationJobs.v1'
+const completedDelegationJobCount = computed(() => delegationJobs.value.filter(job => isTerminalJobState(job.state)).length)
 const queuedConfirmedPayloads: any[] = []
 const updatePlayback = (token = '') => { void ipc.live2d.setSpeechPlaybackState({ scope: 'chat-panel', token }).catch(() => {}) }
 const beforeUnloadSpeech = () => { ++speechEpoch; updatePlayback() }
@@ -72,6 +91,12 @@ const scrollToLatest = async () => {
   if (list) list.scrollTop = list.scrollHeight
 }
 
+const scrollDelegationJobsToBottom = async () => {
+  await nextTick()
+  const viewport = delegationJobsViewport.value
+  if (viewport) viewport.scrollTop = viewport.scrollHeight
+}
+
 const transcriptMessage = (message: CompanionTranscriptMessage): ChatMessage => ({
   id: message.id,
   role: message.role,
@@ -79,6 +104,139 @@ const transcriptMessage = (message: CompanionTranscriptMessage): ChatMessage => 
   datetime: message.timestamp ? new Date(message.timestamp).toLocaleTimeString() : undefined,
   status: 'success'
 })
+
+const savedDelegationJobIds = (conversationId: string): string[] => {
+  return readDelegationJobIds(localStorage, DELEGATION_JOB_STORAGE_KEY, conversationId)
+}
+
+const rememberDelegationJob = (conversationId: string, jobId: string) => {
+  rememberDelegationJobId(localStorage, DELEGATION_JOB_STORAGE_KEY, conversationId, jobId)
+}
+
+const jobStateLabel = (state: string) => ({
+  accepted: '排队中', running: '分析中', awaiting_approval: '等待文件访问确认', cancelling: '正在取消',
+  succeeded: '分析完成', failed: '分析失败', cancelled: '已取消', unknown: '状态待确认'
+}[state] || state)
+
+const isTerminalJobState = (state: string) => ['succeeded', 'failed', 'cancelled', 'unknown'].includes(state)
+
+const scheduleDelegationRefresh = (jobId: string, delayMs: number) => {
+  if (!delegationJobs.value.some(job => job.jobId === jobId)) return
+  const timer = delegationPollTimers.get(jobId)
+  if (timer) clearTimeout(timer)
+  delegationPollTimers.set(jobId, setTimeout(() => void refreshDelegationJob(jobId), delayMs))
+}
+
+const clearDelegationPolling = () => {
+  for (const timer of delegationPollTimers.values()) clearTimeout(timer)
+  delegationPollTimers.clear()
+  delegationPollsInFlight.clear()
+}
+
+const refreshDelegationJob = async (jobId: string) => {
+  if (disposed || delegationPollsInFlight.has(jobId)) return
+  delegationPollsInFlight.add(jobId)
+  const card = delegationJobs.value.find(job => job.jobId === jobId)
+  if (!card) {
+    delegationPollsInFlight.delete(jobId)
+    return
+  }
+  try {
+    const response = await ipc.sense.getAgentDelegationJob(jobId)
+    if (!delegationJobs.value.includes(card)) return
+    if (!response?.success || !response.data) {
+      card.error = response?.msg || '读取任务状态失败，将继续检查'
+      scheduleDelegationRefresh(jobId, 4000)
+      return
+    }
+    const snapshot = response.data
+    card.state = String(snapshot.state || card.state)
+    card.progress = typeof snapshot.progress?.message === 'string' ? snapshot.progress.message : undefined
+    card.agentId = String(snapshot.agentId || card.agentId || 'claude-code')
+    card.error = typeof snapshot.error?.message === 'string' ? snapshot.error.message : undefined
+    if (card.state === 'succeeded' && !card.report) {
+      const result = await ipc.sense.getAgentDelegationResult(jobId)
+      if (result?.success && result.data) {
+        card.report = typeof result.data.report === 'string' ? result.data.report : ''
+        card.evidence = Array.isArray(result.data.evidence) ? result.data.evidence : []
+        void scrollDelegationJobsToBottom()
+      } else {
+        card.error = result?.msg || '任务已完成，但读取分析报告失败'
+      }
+    }
+    if (!isTerminalJobState(card.state)) {
+      scheduleDelegationRefresh(jobId, 1500)
+    }
+  } catch (error) {
+    card.error = error instanceof Error ? error.message : '读取任务状态失败，将继续检查'
+    scheduleDelegationRefresh(jobId, 4000)
+  } finally {
+    delegationPollsInFlight.delete(jobId)
+  }
+}
+
+const trackDelegationJob = (job: any, conversationId = chatSessionId.value) => {
+  const jobId = typeof job?.jobId === 'string' ? job.jobId : ''
+  if (!jobId || !conversationId || chatSessionId.value !== conversationId) return
+  let card = delegationJobs.value.find(item => item.jobId === jobId)
+  if (!card) {
+    card = { jobId, state: String(job.state || 'accepted'), agentId: String(job.agentId || 'claude-code') }
+    delegationJobs.value.push(card)
+    delegationJobsHidden.value = false
+    void scrollDelegationJobsToBottom()
+  }
+  rememberDelegationJob(conversationId, jobId)
+  void refreshDelegationJob(jobId)
+}
+
+const removeDelegationJobCards = (jobIds: string[]) => {
+  if (!jobIds.length) return
+  for (const jobId of jobIds) {
+    const timer = delegationPollTimers.get(jobId)
+    if (timer) clearTimeout(timer)
+    delegationPollTimers.delete(jobId)
+  }
+  delegationJobs.value = delegationJobs.value.filter(job => !jobIds.includes(job.jobId))
+  if (chatSessionId.value) {
+    removeDelegationJobIds(localStorage, DELEGATION_JOB_STORAGE_KEY, chatSessionId.value, jobIds)
+  }
+}
+
+const clearCompletedDelegationJobs = () => {
+  removeDelegationJobCards(delegationJobs.value.filter(job => isTerminalJobState(job.state)).map(job => job.jobId))
+}
+
+const openDelegationJobs = () => {
+  delegationJobsHidden.value = false
+  void scrollDelegationJobsToBottom()
+}
+
+const restoreDelegationJobs = (conversationId: string) => {
+  delegationJobs.value = []
+  delegationJobsHidden.value = false
+  for (const jobId of savedDelegationJobIds(conversationId)) {
+    trackDelegationJob({ jobId, state: 'accepted', agentId: 'claude-code' }, conversationId)
+  }
+}
+
+const cancelDelegationJob = async (card: DelegationJobCard) => {
+  card.canceling = true
+  card.error = undefined
+  try {
+    const response = await ipc.sense.cancelAgentDelegationJob(card.jobId)
+    if (!response?.success) card.error = response?.msg || '取消任务失败'
+    else if (response.data?.requested === false) card.progress = '任务已进入终态，无需取消'
+    await refreshDelegationJob(card.jobId)
+  } catch (error) {
+    card.error = error instanceof Error ? error.message : '取消任务失败'
+  } finally {
+    card.canceling = false
+  }
+}
+
+const copyDelegationReport = async (report: string) => {
+  try { await navigator.clipboard.writeText(report) } catch { /* Report remains selectable in the task card. */ }
+}
 
 const initializeConversation = async () => {
   isConversationLoading.value = true
@@ -94,6 +252,7 @@ const initializeConversation = async () => {
     chatSessionId.value = restored.conversation.conversationId
     messageList.value = restored.messages.map(transcriptMessage)
     speechEnabled.value = readSpeechPreference(localStorage, chatSessionId.value)
+    restoreDelegationJobs(chatSessionId.value)
     statusLabel.value = messageList.value.length ? '会话已恢复' : '等待提问'
     await scrollToLatest()
     for (const payload of queuedConfirmedPayloads.splice(0)) handleConfirmed(null, payload)
@@ -122,6 +281,8 @@ const newChatSession = async () => {
     speechEnabled.value = readSpeechPreference(localStorage, chatSessionId.value)
     speechNotice.value = ''
     messageList.value = []
+    clearDelegationPolling()
+    delegationJobs.value = []
     statusLabel.value = '等待提问'
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : '创建新会话失败'
@@ -144,7 +305,6 @@ const activeAssistantMessage = computed(() => {
   return null
 })
 
-const isVoiceActive = computed(() => voiceState.value !== 'idle')
 const canSendVoiceDraft = computed(() => voiceDraft.value.trim().length > 0)
 const INPUT_HISTORY_KEY = 'human.chatPanel.inputHistory'
 const inputHistory = ref<string[]>((() => {
@@ -357,6 +517,8 @@ const sendQuestion = async (text?: string) => {
 
   const syncThink = String(result?.data?.data?.think || '').trim()
   const syncAnswer = String(result?.data?.data?.answer || '').trim()
+  const delegatedJobs = result?.data?.data?.delegatedJobs
+  if (Array.isArray(delegatedJobs)) delegatedJobs.forEach(job => trackDelegationJob(job, sessionId))
   
   if (syncThink) {
     assistantMsg.reasoningContent = syncThink
@@ -408,6 +570,10 @@ const handleHearingEvent = (_event: any, data: any) => {
   const targetMsg = requestId ? findMessageById(requestId) : activeAssistantMessage.value
   if (!targetMsg) return
   if (topic.startsWith('brain.cortex.answer.') && requestId !== latestRequestId) return
+
+  if (topic === 'brain.cortex.answer.stream.chunk' && payload?.delegatedJob) {
+    trackDelegationJob(payload.delegatedJob, chatSessionId.value)
+  }
 
   if (topic === 'brain.cortex.answer.stream.think') {
     const content = String(payload?.content || '')
@@ -665,6 +831,7 @@ onMounted(async () => {
 onUnmounted(() => {
   window.removeEventListener('beforeunload', beforeUnloadSpeech)
   disposed = true
+  clearDelegationPolling()
   ++speechEpoch
   updatePlayback()
   window.electron.ipcRenderer.off('sense:hearing-event', handleHearingEvent)
@@ -732,6 +899,89 @@ onUnmounted(() => {
         :reverse="false"
         :text-loading="isAILoading"
       />
+
+      <section v-if="delegationJobs.length" class="delegation-jobs" aria-label="子 Agent 任务">
+        <header class="delegation-jobs-toolbar" :class="{ 'is-collapsed': delegationJobsHidden }">
+          <strong v-if="!delegationJobsHidden" class="delegation-jobs-title">子 Agent 任务（{{ delegationJobs.length }}）</strong>
+          <div class="delegation-jobs-actions">
+            <Button
+              v-if="!delegationJobsHidden && completedDelegationJobCount"
+              size="small"
+              text
+              icon="pi pi-trash"
+              title="仅从本会话移除已结束任务卡，Job 记录仍保留"
+              aria-label="清除已结束任务卡"
+              @click="clearCompletedDelegationJobs"
+            />
+            <Button
+              v-if="!delegationJobsHidden"
+              size="small"
+              text
+              icon="pi pi-times"
+              title="收起任务卡片区"
+              aria-label="关闭任务卡片区"
+              :aria-expanded="!delegationJobsHidden"
+              @click="delegationJobsHidden = true"
+            />
+            <Button
+              v-else
+              size="small"
+              text
+              icon="pi pi-angle-up"
+              class="delegation-jobs-reopen"
+              :label="`显示任务卡片（${delegationJobs.length}）`"
+              aria-label="重新打开任务卡片区"
+              aria-expanded="false"
+              @click="openDelegationJobs"
+            />
+          </div>
+        </header>
+        <div v-if="!delegationJobsHidden" id="delegation-job-list" ref="delegationJobsViewport" class="delegation-job-list">
+          <article v-for="job in delegationJobs" :key="job.jobId" class="delegation-job-card">
+            <header class="delegation-job-header">
+              <div>
+                <strong>{{ job.agentId === 'claude-code' ? 'Claude Code 工程分析' : job.agentId }}</strong>
+                <span class="delegation-job-state" :class="`state-${job.state}`" role="status">
+                  {{ jobStateLabel(job.state) }}<template v-if="job.progress"> · {{ job.progress }}</template>
+                </span>
+              </div>
+              <div class="delegation-job-actions">
+                <Button
+                  v-if="!isTerminalJobState(job.state)"
+                  size="small"
+                  text
+                  severity="danger"
+                  :loading="job.canceling"
+                  :disabled="job.canceling"
+                  @click="cancelDelegationJob(job)"
+                >
+                  取消
+                </Button>
+                <Button
+                  v-else
+                  size="small"
+                  text
+                  icon="pi pi-times"
+                  title="仅从本会话移除此任务卡，Job 记录仍保留"
+                  aria-label="移除任务卡"
+                  @click="removeDelegationJobCards([job.jobId])"
+                />
+              </div>
+            </header>
+            <p v-if="job.error" class="delegation-job-error" role="alert">{{ job.error }}</p>
+            <div v-if="job.report" class="delegation-job-report">
+              <pre>{{ job.report }}</pre>
+              <Button size="small" text @click="copyDelegationReport(job.report)">复制分析结果</Button>
+            </div>
+            <ul v-if="job.evidence?.length" class="delegation-job-evidence" aria-label="分析证据">
+              <li v-for="item in job.evidence" :key="`${item.path}:${item.startLine || 0}`">
+                <code>{{ item.path }}<template v-if="item.startLine">:{{ item.startLine }}<template v-if="item.endLine">-{{ item.endLine }}</template></template></code>
+              </li>
+            </ul>
+            <small class="delegation-job-id">任务编号：{{ job.jobId }}</small>
+          </article>
+        </div>
+      </section>
 
       <div class="input-area">
         <div v-if="errorMessage" class="error-msg" role="alert">
@@ -976,6 +1226,143 @@ onUnmounted(() => {
     font-size:var(--human-text-base);
     color:var(--human-warning);
 }
+}
+
+.delegation-jobs {
+  flex-shrink: 0;
+  display: grid;
+  gap: var(--human-space-related);
+  max-height: 30vh;
+  overflow: hidden;
+  padding: var(--human-space-related) var(--human-space-panel);
+  border-top: 1px solid var(--human-border);
+  background: var(--human-surface);
+}
+
+.delegation-jobs-toolbar,
+.delegation-jobs-toolbar > div {
+  display: flex;
+  align-items: center;
+  gap: var(--human-space-related);
+  min-width: 0;
+}
+
+.delegation-jobs-toolbar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  justify-content: initial;
+}
+
+.delegation-jobs-toolbar.is-collapsed {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.delegation-jobs-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.delegation-jobs-toolbar > div {
+  flex-shrink: 0;
+  flex-wrap: nowrap;
+  justify-content: flex-end;
+}
+
+.delegation-jobs-actions :deep(.p-button) {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.delegation-jobs-reopen {
+  width: 100%;
+  justify-content: center;
+}
+
+.delegation-jobs-reopen :deep(.p-button-label) {
+  white-space: nowrap;
+}
+
+.delegation-job-list {
+  display: grid;
+  gap: var(--human-space-related);
+  max-height: calc(30vh - var(--human-space-section));
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.delegation-job-card {
+  display: grid;
+  gap: var(--human-space-related);
+  padding: var(--human-space-card);
+  border: 1px solid var(--human-border);
+  border-radius: var(--human-radius-card);
+  background: var(--human-surface-raised);
+  color: var(--human-text);
+}
+
+.delegation-job-header,
+.delegation-job-header > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--human-space-related);
+}
+
+.delegation-job-header > div {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+}
+
+.delegation-job-actions {
+  flex-shrink: 0;
+}
+
+.delegation-job-state,
+.delegation-job-id {
+  color: var(--human-text-muted);
+  font-size: var(--human-text-sm);
+}
+
+.state-succeeded { color: var(--human-success); }
+.state-failed, .state-cancelled { color: var(--human-danger); }
+.state-awaiting_approval { color: var(--human-warning); }
+
+.delegation-job-report {
+  display: grid;
+  gap: var(--human-space-related);
+  min-width: 0;
+}
+
+.delegation-job-report pre {
+  max-height: 20vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: var(--human-space-card);
+  border-radius: var(--human-radius-control);
+  background: var(--human-surface);
+  color: var(--human-text);
+  font-family: var(--human-font-mono);
+  font-size: var(--human-text-sm);
+}
+
+.delegation-job-error { color: var(--human-danger); }
+
+.delegation-job-evidence {
+  display: grid;
+  gap: var(--human-space-related);
+  padding-inline-start: var(--human-space-section);
+  color: var(--human-text-muted);
+  font-size: var(--human-text-sm);
+}
+
+.delegation-job-evidence code {
+  overflow-wrap: anywhere;
+  color: var(--human-text);
+  font-family: var(--human-font-mono);
 }
 
 .input-area {

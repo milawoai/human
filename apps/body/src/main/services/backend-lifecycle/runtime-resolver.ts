@@ -1,5 +1,6 @@
 import { existsSync, realpathSync, readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { homedir } from 'node:os'
+import { delimiter, dirname, join } from 'node:path'
 export interface RuntimeCommand { executable: string; args: string[]; cwd: string; deploymentId: string; env?: Record<string, string> }
 export function attachJobWorkspaceCatalog(name: 'node' | 'python', command: RuntimeCommand, catalogPath: string): RuntimeCommand {
   return name === 'node'
@@ -25,10 +26,24 @@ export function resolveRuntime(name: 'node' | 'python', root: string, packaged: 
   }
   const cwd = join(root, 'apps/backend')
   // Reuse this project's ts-node in development; no yarn/watch/shell launcher.
-  const candidates = process.env.HUMAN_NODE_EXECUTABLE ? [process.env.HUMAN_NODE_EXECUTABLE]
-    : (process.env.PATH ?? '').split(process.platform === 'win32' ? ';' : ':').map(dir => join(dir, 'node'))
+  // A long-lived Electron process may inherit a PATH that puts a different
+  // Node version before Volta's shim, so honor the monorepo's Volta pin first.
+  const explicitNode = process.env.HUMAN_NODE_EXECUTABLE
+  const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { volta?: { node?: string } }
+  const voltaHome = process.env.VOLTA_HOME || join(homedir(), '.volta')
+  const pinnedNode = manifest.volta?.node
+    ? join(voltaHome, 'tools', 'image', 'node', manifest.volta.node, 'bin', process.platform === 'win32' ? 'node.exe' : 'node')
+    : undefined
+  const candidates = explicitNode ? [explicitNode]
+    : [...(pinnedNode ? [pinnedNode] : []), ...(process.env.PATH ?? '').split(delimiter).map(dir => join(dir, 'node'))]
   const node = candidates.find(path => existsSync(path))
   if (!node) throw Error('Set HUMAN_NODE_EXECUTABLE to a Node executable for development')
+  const voltaBin = join(voltaHome, 'bin')
+  const inheritedPath = (process.env.PATH ?? '').split(delimiter).filter(Boolean)
+  const runtimePath = pinnedNode && existsSync(pinnedNode)
+    ? [voltaBin, ...inheritedPath.filter(directory => directory !== voltaBin)].join(delimiter)
+    : undefined
   return { executable: node, args: ['-r', join(root, 'node_modules/ts-node/register/transpile-only'),
-    '-r', join(root, 'node_modules/tsconfig-paths/register'), join(cwd, 'src/main.ts')], cwd, deploymentId: root }
+    '-r', join(root, 'node_modules/tsconfig-paths/register'), join(cwd, 'src/main.ts')], cwd, deploymentId: root,
+    ...(runtimePath ? { env: { PATH: runtimePath } } : {}) }
 }
