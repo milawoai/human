@@ -224,7 +224,7 @@ The application is a comprehensive desktop development toolkit (桌面开发工�
 - Web automation features integrate with system browser controls
 - Use `npm` as the package manager (both `npm` and `yarn` are supported)
 - Always run `npm run typecheck` before building to catch TypeScript errors early
-- Node.js version is pinned to 22.17.0 via Volta configuration
+- Node.js and Yarn are pinned in the repository root mise.toml
 
 ## MCP Server
 

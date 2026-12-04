@@ -5691,11 +5691,6 @@ vite@^6.1.0:
   optionalDependencies:
     fsevents "~2.3.3"
 
-volta@^0.0.0:
-  version "0.0.0"
-  resolved "https://registry.npmjs.org/volta/-/volta-0.0.0.tgz"
-  integrity sha512-AFz3a7c7Ae3w5neg7SjTcdM690ev392liJPMeYzcgu3t75zq4WGSg52wi79f2PoqkO2heJDQx7SYAFibYUvC4g==
-
 vscode-uri@^3.0.8:
   version "3.1.0"
   resolved "https://registry.npmjs.org/vscode-uri/-/vscode-uri-3.1.0.tgz"

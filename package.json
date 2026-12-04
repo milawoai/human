@@ -36,12 +36,9 @@
   "devDependencies": {
     "turbo": "^2.11.8"
   },
-  "packageManager": "yarn@1.22.0",
+  "packageManager": "yarn@1.22.22",
   "engines": {
     "node": ">=22.19.0"
-  },
-  "volta": {
-    "node": "26.14.0"
   },
   "dependencies": {
     "mysql2": "^3.24.6"

@@ -1,6 +1,7 @@
+import { spawnSync } from 'node:child_process'
 import { existsSync, realpathSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { delimiter, dirname, join } from 'node:path'
+import { delimiter, dirname, isAbsolute, join } from 'node:path'
 export interface RuntimeCommand { executable: string; args: string[]; cwd: string; deploymentId: string; env?: Record<string, string> }
 export function attachJobWorkspaceCatalog(name: 'node' | 'python', command: RuntimeCommand, catalogPath: string): RuntimeCommand {
   return name === 'node'
@@ -25,25 +26,28 @@ export function resolveRuntime(name: 'node' | 'python', root: string, packaged: 
     return { executable, args: ['-m', 'runtime.runner'], cwd, deploymentId: root }
   }
   const cwd = join(root, 'apps/backend')
-  // Reuse this project's ts-node in development; no yarn/watch/shell launcher.
-  // A long-lived Electron process may inherit a PATH that puts a different
-  // Node version before Volta's shim, so honor the monorepo's Volta pin first.
   const explicitNode = process.env.HUMAN_NODE_EXECUTABLE
-  const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { volta?: { node?: string } }
-  const voltaHome = process.env.VOLTA_HOME || join(homedir(), '.volta')
-  const pinnedNode = manifest.volta?.node
-    ? join(voltaHome, 'tools', 'image', 'node', manifest.volta.node, 'bin', process.platform === 'win32' ? 'node.exe' : 'node')
-    : undefined
-  const candidates = explicitNode ? [explicitNode]
-    : [...(pinnedNode ? [pinnedNode] : []), ...(process.env.PATH ?? '').split(delimiter).map(dir => join(dir, 'node'))]
-  const node = candidates.find(path => existsSync(path))
-  if (!node) throw Error('Set HUMAN_NODE_EXECUTABLE to a Node executable for development')
-  const voltaBin = join(voltaHome, 'bin')
   const inheritedPath = (process.env.PATH ?? '').split(delimiter).filter(Boolean)
-  const runtimePath = pinnedNode && existsSync(pinnedNode)
-    ? [voltaBin, ...inheritedPath.filter(directory => directory !== voltaBin)].join(delimiter)
-    : undefined
+  const home = homedir()
+  const toolPaths = [...inheritedPath, join(home, '.local', 'bin'), '/opt/homebrew/bin', '/usr/local/bin']
+  const suffix = process.platform === 'win32' ? '.exe' : ''
+  const mise = !explicitNode && toolPaths.map(dir => join(dir, `mise${suffix}`)).find(existsSync)
+  const lookup = mise ? spawnSync(mise, ['which', 'node'], { cwd: root, encoding: 'utf8',
+    timeout: 3000, windowsHide: true }) : undefined
+  const pinnedNode = lookup?.status === 0 ? lookup.stdout.trim() : ''
+  const candidates = explicitNode ? [explicitNode] : [
+    ...(isAbsolute(pinnedNode) ? [pinnedNode] : []),
+    ...inheritedPath.map(dir => join(dir, `node${suffix}`)),
+  ]
+  const node = candidates.find(existsSync)
+  if (!node) throw Error('Run mise install or set HUMAN_NODE_EXECUTABLE to a Node executable for development')
+  const dataDir = process.env.MISE_DATA_DIR || join(process.env.XDG_DATA_HOME || join(home, '.local', 'share'), 'mise')
+  const legacyCliDir = join(process.env.VOLTA_HOME || join(home, '.volta'), 'bin')
+  const runtimePath = [...new Set([
+    dirname(node), ...(mise ? [join(dataDir, 'shims')] : []), ...inheritedPath,
+    ...(existsSync(legacyCliDir) ? [legacyCliDir] : []),
+  ])].join(delimiter)
   return { executable: node, args: ['-r', join(root, 'node_modules/ts-node/register/transpile-only'),
     '-r', join(root, 'node_modules/tsconfig-paths/register'), join(cwd, 'src/main.ts')], cwd, deploymentId: root,
-    ...(runtimePath ? { env: { PATH: runtimePath } } : {}) }
+    env: { PATH: runtimePath } }
 }

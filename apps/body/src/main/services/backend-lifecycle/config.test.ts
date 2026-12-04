@@ -1,7 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { delimiter, join } from 'node:path'
+import { delimiter, dirname, join } from 'node:path'
 import test from 'node:test'
 // @ts-expect-error Node strip-types needs a .ts extension.
 import { resolveBackendConfig, backendTargets, captureBackendOverrides } from './config.ts'
@@ -79,13 +77,9 @@ test('workspace catalog path is injected into owned Node only', () => {
   assert.equal(attachJobWorkspaceCatalog('python', python, '/user/job-workspaces.json').env, undefined)
 })
 
-test('pinned Volta Node runtime also exposes Volta command shims to the backend', () => {
+test('backend exposes the resolved Node runtime first on PATH', () => {
   const root = projectRoot(process.cwd())
-  const voltaHome = process.env.VOLTA_HOME || join(homedir(), '.volta')
   const node = resolveRuntime('node', root, false)
-  const pinnedNode = join(voltaHome, 'tools', 'image', 'node', '26.14.0', 'bin', process.platform === 'win32' ? 'node.exe' : 'node')
-  if (!existsSync(pinnedNode)) return
-  assert.equal(node.executable, pinnedNode)
-  assert.ok(node.env?.PATH?.split(delimiter).includes(join(voltaHome, 'bin')),
-    'the owned backend must be able to resolve Volta-installed CLIs such as Claude Code')
+  assert.equal(node.env?.PATH?.split(delimiter)[0], dirname(node.executable))
+  assert.equal(node.args.at(-1), join(root, 'apps', 'backend', 'src', 'main.ts'))
 })

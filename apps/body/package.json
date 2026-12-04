@@ -54,7 +54,6 @@
     "tailwindcss-primeui": "^0.6.1",
     "toml": "^3.0.0",
     "uuid": "^13.0.2",
-    "volta": "^0.0.0",
     "vue-i18n": "^11.4.14",
     "vue-router": "^4.6.4",
     "ws": "^8.22.0",
@@ -88,8 +87,5 @@
     "vite-plugin-commonjs": "^0.10.4",
     "vue": "^3.5.44",
     "vue-tsc": "^2.2.12"
-  },
-  "volta": {
-    "node": "26.14.0"
   }
 }
