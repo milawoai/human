@@ -38,10 +38,10 @@
   },
   "packageManager": "yarn@1.22.0",
   "engines": {
-    "node": ">=18.0.0"
+    "node": ">=22.19.0"
   },
   "volta": {
-    "node": "22.19.0"
+    "node": "26.14.0"
   },
   "dependencies": {
     "mysql2": "^3.24.6"

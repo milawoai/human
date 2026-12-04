@@ -83,7 +83,7 @@ test('pinned Volta Node runtime also exposes Volta command shims to the backend'
   const root = projectRoot(process.cwd())
   const voltaHome = process.env.VOLTA_HOME || join(homedir(), '.volta')
   const node = resolveRuntime('node', root, false)
-  const pinnedNode = join(voltaHome, 'tools', 'image', 'node', '22.19.0', 'bin', process.platform === 'win32' ? 'node.exe' : 'node')
+  const pinnedNode = join(voltaHome, 'tools', 'image', 'node', '26.14.0', 'bin', process.platform === 'win32' ? 'node.exe' : 'node')
   if (!existsSync(pinnedNode)) return
   assert.equal(node.executable, pinnedNode)
   assert.ok(node.env?.PATH?.split(delimiter).includes(join(voltaHome, 'bin')),

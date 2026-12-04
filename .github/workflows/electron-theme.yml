@@ -16,7 +16,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: '26.14.0'
       - name: Install checker dependencies only
         run: npm install --prefix "$RUNNER_TEMP/theme-check" --no-package-lock --ignore-scripts --no-audit --no-fund @vue/compiler-sfc@3.5.44 postcss@8.5.16 color-name@1.1.4
       - name: Test and enforce theme contract
