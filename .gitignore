@@ -1,6 +1,7 @@
 *.bundle
 # Dependencies
 node_modules/
+.yarn/install-state.gz
 sub-tools/*
 # Build output
 dist/

@@ -1,3 +1,4 @@
 [tools]
+"npm:npm" = "12.2.3"
 node = "26.14.0"
-"npm:yarn" = "1.22.22"
+"npm:@yarnpkg/cli-dist" = "4.19.0"

@@ -34,9 +34,13 @@
     "packages/*/*"
   ],
   "devDependencies": {
-    "turbo": "^2.11.8"
+    "@types/node": "^22.20.5",
+    "turbo": "^2.11.13"
   },
-  "packageManager": "yarn@1.22.22",
+  "resolutions": {
+    "extract-zip/yauzl": "3.3.1"
+  },
+  "packageManager": "yarn@4.19.0",
   "engines": {
     "node": ">=22.19.0"
   },
