@@ -1,11 +1,14 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onMounted, onUnmounted, reactive, ref } from 'vue'
+import DurableJobTest from './DurableJobTest.vue'
 import type { IpcProxy } from '@renderer/plugin/ipc'
 import { applyAgentEvent, readAgentMessage, readRunObservation } from '@shared/agent-panel'
 import type { AgentPanelState } from '@shared/agent-panel'
 import { readSpeechPreference, saveSpeechPreference, playSessionSpeech } from '@shared/session-speech'
 
 const ipc = inject<IpcProxy>('ipc')!
+const mode = ref('agent')
+try { if (localStorage.getItem('human:agent:durable-job-test')) mode.value = 'durable' } catch { /* window can still run the regular Agent test */ }
 const state = reactive<AgentPanelState>({ sessionId: crypto.randomUUID(), requestId: '', messages: [], tools: [], status: 'idle', error: '' })
 const sessions = ref<any[]>([])
 const task = ref('')
@@ -236,7 +239,15 @@ onUnmounted(() => {
 
 <template>
   <main class="agent-panel">
-    <header><div><h1>Agent 测试</h1><p>Pi Agent · 模型推理与工具调用循环</p></div><span role="status" :class="state.status">{{ statusLabel }}</span></header>
+    <header><h1>Agent 测试</h1><span v-if="mode === 'agent'" role="status" :class="state.status">{{ statusLabel }}</span></header>
+    <label>测试类型
+      <select v-model="mode">
+        <option value="agent">Pi Agent</option>
+        <option value="durable">Durable Job 恢复</option>
+      </select>
+    </label>
+    <DurableJobTest v-if="mode === 'durable'" />
+    <template v-else>
     <section class="controls" aria-label="会话与模型">
       <button :disabled="busy || loading" @click="newSession">新会话</button>
       <button :disabled="loading" @click="checkRun">检查运行状态</button>
@@ -274,6 +285,7 @@ onUnmounted(() => {
       <textarea v-model="task" aria-label="Agent 任务" placeholder="输入任务；Ctrl / ⌘ + Enter 发送" maxlength="32000" :disabled="busy || loading" @keydown.enter="($event.ctrlKey || $event.metaKey) && ($event.preventDefault(), submit())" />
       <div class="footer"><small>取消需等待执行结束；后端重启不支持恢复执行。</small><button v-if="busy" type="button" :disabled="!state.requestId || state.status === 'cancelling'" @click="cancelRun">{{ state.status === 'cancelling' ? '等待取消…' : '停止任务' }}</button><button type="submit" :disabled="busy || loading || !task.trim()">{{ busy ? '执行中…' : '发送任务' }}</button></div>
     </form>
+    </template>
   </main>
 </template>
 

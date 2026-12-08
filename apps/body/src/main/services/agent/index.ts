@@ -120,3 +120,5 @@ export async function cancelRun(input: { sessionId: string; runId: string }) {
     return { success: true, data: unwrapAgentResponse(await neuralTrigger({ kind: 'command', topic: 'brain.agent.run.cancel', payload: input }, { timeoutMs: 8000 })) }
   } catch (error) { return failure(error) }
 }
+
+export { submitDurableJob, continueDurableJob } from '../sense/impl/agent-jobs'

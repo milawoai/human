@@ -26,6 +26,8 @@ export const defineHandlers = {
   agent: {
     openPanel: { desc: '打开 Agent 测试面板' },
     run: { desc: '执行 Pi Agent 任务' },
+    submitDurableJob: { desc: '提交只读恢复测试任务' },
+    continueDurableJob: { desc: '继续指定的只读恢复测试任务' },
     getRun: { desc: '查询 Pi Agent 运行状态' },
     cancelRun: { desc: '取消指定 Pi Agent 运行' },
     listSessions: { desc: '查询 Agent 会话列表' },
