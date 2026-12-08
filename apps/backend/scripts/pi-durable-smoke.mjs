@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
-import { appendFileSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -9,10 +9,12 @@ import { fileURLToPath } from 'node:url';
 import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
-import { AssistantEntry, createRegistry, defineExtension, defineTool, Harness } from '@earendil-works/pi-durable';
+import { createRegistry, defineExtension, defineTool, Harness } from '@earendil-works/pi-durable';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 
-const request = { type: 'input', content: 'Read the fixture and summarize it', requestId: 'fixture' };
+import { openDurableRuntime } from '../src/brain/agent/worker/durable-runtime.ts';
+
+const prompt = 'Read the fixture and summarize it';
 const answer = 'fixture summarized';
 const script = fileURLToPath(import.meta.url);
 
@@ -53,42 +55,37 @@ async function worker(mode, scenario, directory) {
       },
     })],
   }));
-  const harness = await Harness.open(await openNodeSqliteStorage(join(directory, 'run.sqlite')),
-    { models, registry, readOnly: mode === 'inspect' }, context);
+  const file = join(directory, 'run.sqlite');
+  const runtime = await openDurableRuntime(file, { models, registry }, mode === 'start' ? 'create' : mode);
   try {
     const model = faux.getModel();
-    const root = await harness.root(context, mode === 'start'
-      ? { agent: { model: { provider: model.provider, modelId: model.id } } }
-      : undefined);
     if (mode !== 'start') {
-      const id = readFileSync(join(directory, 'submission'), 'utf8');
-      const submission = await harness.submission(Number(id), context);
-      assert.ok(submission);
+      const id = Number(readFileSync(join(directory, 'submission'), 'utf8'));
       if (mode === 'inspect') {
-        const status = await submission.status(context);
+        const status = await runtime.inspect(id);
         assert.notEqual(status.status, 'done');
+        await assert.rejects(runtime.wait(id), /must not start scheduling/);
         await delay(100);
         return;
       }
-      harness.resume();
-      const settled = await submission.wait(context);
+      const { settled, answer: entry } = await runtime.wait(id);
       assert.equal(settled.status, 'done');
-      const entry = await root.commit(tx => tx.entry(AssistantEntry, settled.answer), context);
       assert.match(JSON.stringify(entry), new RegExp(answer));
       return;
     }
-    const submission = await root.submit(request, context);
-    writeFileSync(join(directory, 'submission'), String(submission.id));
+    await assert.rejects(openDurableRuntime(file, { models, registry }, 'inspect'), /already open/);
+    const id = await runtime.submit(prompt, 'fixture', { provider: model.provider, modelId: model.id });
+    writeFileSync(join(directory, 'submission'), String(id));
     process.send('submitted');
     if (scenario === 'graceful') {
       const [message] = await once(process, 'message');
       assert.equal(message, 'close');
     } else {
-      await submission.wait(context);
+      await runtime.wait(id);
       assert.fail('Expected process termination at checkpoint');
     }
   } finally {
-    await harness.close(context);
+    await runtime.close();
   }
 }
 
@@ -145,6 +142,13 @@ async function checkMultipleConnections() {
   const path = join(directory, 'run.sqlite');
   const options = { models: createModels(), registry: createRegistry() };
   try {
+    await assert.rejects(openDurableRuntime(path, options, 'inspect'), { code: 'ENOENT' });
+    assert.equal(existsSync(path), false);
+    const runtime = await openDurableRuntime(path, options, 'create');
+    await Promise.all([runtime.close(), runtime.close()]);
+    const reopened = await openDurableRuntime(path, options, 'inspect');
+    await reopened.close();
+
     const first = await Harness.open(await openNodeSqliteStorage(path), options, context);
     try {
       const second = await Harness.open(await openNodeSqliteStorage(path), options, context);
