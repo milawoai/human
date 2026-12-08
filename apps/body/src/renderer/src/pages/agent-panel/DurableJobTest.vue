@@ -84,7 +84,7 @@ async function submit() {
         draft.value = undefined
       }
       throw new Error(response.code === 'JOB_EXECUTOR_UNAVAILABLE'
-        ? '试点未启用。请用 HUMAN_ENABLE_DURABLE_JOBS=1 启动 Human。'
+        ? '当前后端未启用恢复测试。请用 yarn start:electron 重新启动 Human，并确认正在使用本次启动托管的后端。'
         : response.msg || '提交状态未确认，可以用原请求重试')
     }
     save({ jobId: response.data.jobId })

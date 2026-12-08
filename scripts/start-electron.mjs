@@ -8,6 +8,7 @@ const localEnvFile = resolve(repoRoot, '.env.local');
 
 // Keep developer-only switches in one ignored file; values exported by the caller win.
 if (existsSync(localEnvFile)) process.loadEnvFile(localEnvFile);
+process.env.HUMAN_ENABLE_DURABLE_JOBS ??= '1';
 
 const yarnCommand = process.platform === 'win32' ? 'yarn.cmd' : 'yarn';
 const child = spawn(yarnCommand, ['workspace', 'electron_with_serve', 'dev'], {
