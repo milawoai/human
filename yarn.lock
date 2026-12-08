@@ -919,6 +919,27 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@earendil-works/chord@npm:1.8.0":
+  version: 1.8.0
+  resolution: "@earendil-works/chord@npm:1.8.0"
+  dependencies:
+    "@earendil-works/pi-schema": "npm:1.8.0"
+    "@earendil-works/pi-telemetry": "npm:1.8.0"
+  peerDependencies:
+    esbuild: ^0.28.2
+    react: ^19.3.0
+    ws: ^8.21.0
+  peerDependenciesMeta:
+    esbuild:
+      optional: true
+    react:
+      optional: true
+    ws:
+      optional: true
+  checksum: 10c0/d5e293ee60541f9030e7fe36827c99d94deb144509d996f669ea3f21fdd0370a18acdcbed19db354f23937aa9068a7595470ca32201c050681755b8f75d0080c
+  languageName: node
+  linkType: hard
+
 "@earendil-works/pi-agent-core@npm:1.8.0":
   version: 1.8.0
   resolution: "@earendil-works/pi-agent-core@npm:1.8.0"
@@ -989,6 +1010,29 @@ __metadata:
   bin:
     pi: dist/bundle/cli.js
   checksum: 10c0/c652591e81c184303c30a8a0072d58c961aa188ae0100f844f646e204ba4f91a44933f0fb05a87700bc2502bb759d9cb3c5ad95636fad4963e33211cb261f075
+  languageName: node
+  linkType: hard
+
+"@earendil-works/pi-durable@npm:1.8.0":
+  version: 1.8.0
+  resolution: "@earendil-works/pi-durable@npm:1.8.0"
+  dependencies:
+    "@earendil-works/chord": "npm:1.8.0"
+    "@earendil-works/pi-ai": "npm:1.8.0"
+    "@earendil-works/pi-codemode": "npm:1.8.0"
+    "@earendil-works/pi-images": "npm:0.1.1"
+    "@earendil-works/pi-schema": "npm:1.8.0"
+    "@earendil-works/pi-telemetry": "npm:1.8.0"
+    "@silvia-odwyer/photon": "npm:0.3.3"
+    diff: "npm:8.0.4"
+  checksum: 10c0/471c8645feba58d567ab4973dc777bd3985aca212ddb6aaab8bf5986494cedcb81f5945ae1b595046f69cca720e3b82c81a0b21508839792ebd7ba3ac4543f54
+  languageName: node
+  linkType: hard
+
+"@earendil-works/pi-images@npm:0.1.1":
+  version: 0.1.1
+  resolution: "@earendil-works/pi-images@npm:0.1.1"
+  checksum: 10c0/58ced18df303c1658e9d3fb6494b5b80591fb010365c57943a419e5c96b65e68050b3ca435deee586ecc06127f0bcfd9cfa443372c31ea6f88ae16cf2ce32f60
   languageName: node
   linkType: hard
 
@@ -3132,6 +3176,13 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@silvia-odwyer/photon@npm:0.3.3":
+  version: 0.3.3
+  resolution: "@silvia-odwyer/photon@npm:0.3.3"
+  checksum: 10c0/8202af818d5989c441093ee1a1bde7588ca4ffd81ca09e45895eeb21beb79a87f551217f8684bfdf7169836f05a3934186b67ce783685c9fea05d627d5b76700
+  languageName: node
+  linkType: hard
+
 "@sinclair/typebox@npm:^0.34.52":
   version: 0.34.52
   resolution: "@sinclair/typebox@npm:0.34.52"
@@ -4950,9 +5001,11 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "backend@workspace:apps/backend"
   dependencies:
+    "@earendil-works/chord": "npm:1.8.0"
     "@earendil-works/pi-agent-core": "npm:1.8.0"
     "@earendil-works/pi-ai": "npm:1.8.0"
     "@earendil-works/pi-coding-agent": "npm:1.8.0"
+    "@earendil-works/pi-durable": "npm:1.8.0"
     "@human/cmux-tools": "npm:1.0.0"
     "@human/contracts": "npm:1.0.0"
     "@nestjs/cli": "npm:^11.0.24"
