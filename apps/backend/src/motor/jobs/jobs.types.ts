@@ -1,5 +1,5 @@
 export type JobState = 'accepted' | 'running' | 'awaiting_approval' | 'cancelling'
-  | 'succeeded' | 'failed' | 'cancelled' | 'unknown';
+  | 'succeeded' | 'failed' | 'cancelled' | 'unknown' | 'interrupted';
 
 export interface PiWorkspaceSpec {
   prompt: string; workspaceId?: string; workspace?: string; cwd: string; profileName?: string;
@@ -7,10 +7,12 @@ export interface PiWorkspaceSpec {
 export interface AgentDelegationSpec {
   agentId: string; mode: 'read-only'; prompt: string; workspaceId?: string; workspace?: string; cwd: string;
 }
-export type JobKind = 'pi-workspace' | 'agent-delegation';
+export const DURABLE_JOB_KIND = 'pi-workspace-durable';
+export type JobKind = 'pi-workspace' | 'agent-delegation' | typeof DURABLE_JOB_KIND;
 export type JobSpec = PiWorkspaceSpec | AgentDelegationSpec;
 export type SubmitJob =
   | { idempotencyKey: string; kind: 'pi-workspace'; spec: PiWorkspaceSpec }
+  | { idempotencyKey: string; kind: typeof DURABLE_JOB_KIND; spec: PiWorkspaceSpec }
   | { idempotencyKey: string; kind: 'agent-delegation'; spec: AgentDelegationSpec };
 
 export interface JobFailure { code: string; message: string }
@@ -45,6 +47,8 @@ export interface WorkerOutcome {
 export type JobExecutionContext = {
     jobId: string;
     signal: AbortSignal;
+    shutdownSignal?: AbortSignal;
+    previouslyStarted?: boolean;
     progress(update: JobProgress): Promise<void>;
     approve?(target: JobApprovalTarget): Promise<boolean>;
   };

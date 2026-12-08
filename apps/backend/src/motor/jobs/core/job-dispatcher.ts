@@ -1,4 +1,4 @@
-import type { JobSnapshot, WorkerOutcome } from '../jobs.types';
+import { DURABLE_JOB_KIND, type JobSnapshot, type WorkerOutcome } from '../jobs.types';
 import type { JobRepository } from '../persistence/job.repository';
 import { JobError } from '../jobs.errors';
 import type { JobExecutorRegistry } from './executor-registry';
@@ -8,6 +8,8 @@ import { performance } from 'node:perf_hooks';
 
 interface DispatchHandle {
   scopeKey: string;
+  kind: JobSnapshot['kind'];
+  shutdownController: AbortController;
   controller: AbortController;
   finished: Promise<void>;
 }
@@ -33,7 +35,7 @@ export class JobDispatcher {
   schedule(scopeKey: string, job: JobSnapshot): void {
     if (this.handles.has(job.jobId)) return;
     let finish!: () => void;
-    const handle: DispatchHandle = { scopeKey, controller: new AbortController(),
+    const handle: DispatchHandle = { scopeKey, kind: job.kind, shutdownController: new AbortController(), controller: new AbortController(),
       finished: new Promise<void>(resolve => { finish = resolve; }) };
     this.handles.set(job.jobId, handle);
     setImmediate(() => {
@@ -62,7 +64,10 @@ export class JobDispatcher {
 
   async shutdown(timeoutMs = 10_000): Promise<boolean> {
     for (const [jobId, handle] of this.handles) {
-      try { this.cancel(handle.scopeKey, jobId); } catch (error) { this.diagnostic(error); }
+      try {
+        if (handle.kind === DURABLE_JOB_KIND) handle.shutdownController.abort();
+        else this.cancel(handle.scopeKey, jobId);
+      } catch (error) { this.diagnostic(error); }
     }
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -75,6 +80,26 @@ export class JobDispatcher {
     let budget: ReturnType<typeof setTimeout> | undefined;
     let remaining = this.timeoutMs;
     let started = 0;
+    let reserved = 0;
+    let budgetExhausted = false;
+    const durable = handle.kind === DURABLE_JOB_KIND;
+    const reserve = () => {
+      reserved = this.repository.reserveDurableTime(scopeKey, jobId, this.timeoutMs, 5000);
+      started = performance.now();
+      if (!reserved) {
+        budgetExhausted = true;
+        handle.controller.abort();
+      } else {
+        budget = setTimeout(() => {
+          try { reserve(); } catch (error) {
+            this.diagnostic(error);
+            budgetExhausted = true;
+            handle.controller.abort();
+          }
+        }, reserved);
+        budget.unref();
+      }
+    };
     const startBudget = () => {
       started = performance.now();
       budget = setTimeout(() => {
@@ -88,14 +113,22 @@ export class JobDispatcher {
     try {
       const accepted = this.repository.get(scopeKey, jobId);
       if (accepted.state !== 'accepted') return; // cancellation already won; do not load a model
+      if (handle.shutdownController.signal.aborted) {
+        this.changed(this.repository.transition(scopeKey, jobId, accepted.seq,
+          { type: 'interrupt', reason: 'Host shutdown before dispatch' }, Date.now()));
+        return;
+      }
       const spec = this.repository.executionSpec(scopeKey, jobId);
       const running = this.repository.transition(scopeKey, jobId, accepted.seq, { type: 'dispatch' }, Date.now());
       this.changed(running);
-      startBudget();
+      if (durable) reserve();
+      else startBudget();
       let outcome: WorkerOutcome;
       try {
         const executor = this.executors.require(running.kind);
+        if (budgetExhausted) throw new JobError('JOB_BUDGET_EXCEEDED', 'Job execution budget exhausted');
         outcome = await executor.execute(spec, { jobId, signal: handle.controller.signal,
+          shutdownSignal: handle.shutdownController.signal, previouslyStarted: accepted.startedAt !== undefined,
           progress: update => progress.update(update),
           approve: async target => {
             clearTimeout(budget);
@@ -109,14 +142,22 @@ export class JobDispatcher {
             }
           } });
       } catch (error) {
-        this.diagnostic(error);
+        if (!handle.shutdownController.signal.aborted) this.diagnostic(error);
         outcome = handle.controller.signal.aborted ? { outcome: 'cancelled' } : { outcome: 'failed', error: { code: 'WORKER_EXECUTION_FAILED',
           message: 'Background executor rejected the execution' } };
       }
       // A progress/notification failure does not rewrite the actual execution outcome.
       try { progress.close(); } catch (error) { this.diagnostic(error); }
       const current = this.repository.get(scopeKey, jobId);
-      this.changed(this.repository.settle(scopeKey, jobId, current.seq, outcome, Date.now()));
+      if (budgetExhausted) outcome = { outcome: 'failed', error: {
+        code: 'JOB_BUDGET_EXCEEDED', message: 'Job execution budget exhausted',
+      } };
+      if (durable && handle.shutdownController.signal.aborted && !handle.controller.signal.aborted
+        && outcome.outcome !== 'succeeded') {
+        this.repository.refundDurableTime(scopeKey, jobId, Math.max(0, reserved - Math.ceil(performance.now() - started)));
+        this.changed(this.repository.transition(scopeKey, jobId, current.seq,
+          { type: 'interrupt', reason: 'Host shut down during execution' }, Date.now()));
+      } else this.changed(this.repository.settle(scopeKey, jobId, current.seq, outcome, Date.now()));
     } finally {
       if (budget) clearTimeout(budget);
       try { progress.close(); } catch (error) { this.diagnostic(error); }

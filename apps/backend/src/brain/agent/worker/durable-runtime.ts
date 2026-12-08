@@ -20,7 +20,7 @@ export async function openDurableRuntime(
     if (mode !== 'create' && !(await stat(path)).isFile()) {
       throw new Error('Durable library is not a regular file');
     }
-    const [{ Harness, AssistantEntry }, { openNodeSqliteStorage }, { BACKGROUND_CONTEXT: context }] =
+    const [{ Harness, ROOT_CONVERSATION_ID }, { openNodeSqliteStorage }, { BACKGROUND_CONTEXT: context }] =
       await Promise.all([
         import('@earendil-works/pi-durable'),
         import('@earendil-works/pi-durable/storage/sqlite/node'),
@@ -43,9 +43,21 @@ export async function openDurableRuntime(
 
     return {
       async submit(prompt: string, requestId: string, model: { provider: string; modelId: string }) {
-        if (mode !== 'create') throw new Error('Durable runtime is not open for submission');
+        if (mode === 'inspect') throw new Error('Inspection cannot submit');
         const root = await harness.root(context, { agent: { model } });
         return (await root.submit({ type: 'input', content: prompt, requestId }, context)).id;
+      },
+      find(requestId: string) {
+        return storage.submissionByRequest(ROOT_CONVERSATION_ID, requestId, context);
+      },
+      async answer(id: SubmissionId) {
+        const record = await (await submission(id)).status(context);
+        if (record.status !== 'done' || record.type !== 'input') return { settled: record };
+        return { settled: record, answer: await storage.entry(record.conversationId, record.answer, context) };
+      },
+      async abort(id: SubmissionId) {
+        if (mode === 'inspect') throw new Error('Inspection cannot abort submissions');
+        await (await submission(id)).abort(context);
       },
       async inspect(id: SubmissionId) {
         return (await submission(id)).status(context);
@@ -56,8 +68,7 @@ export async function openDurableRuntime(
         if (mode === 'resume') harness.resume();
         const settled = await record.wait(context);
         if (settled.status !== 'done' || settled.type !== 'input') return { settled };
-        const root = await harness.root(context);
-        const answer = await root.commit(tx => tx.entry(AssistantEntry, settled.answer), context);
+        const answer = await storage.entry(settled.conversationId, settled.answer, context);
         return { settled, answer };
       },
       close() {

@@ -40,6 +40,7 @@
     "verify:memory-smoke": "ts-node scripts/memory-smoke.ts",
     "verify:contracts": "ts-node -r tsconfig-paths/register scripts/contracts-smoke.ts",
     "verify:jobs:core": "ts-node -r tsconfig-paths/register scripts/job-core-smoke.ts",
+    "verify:jobs:durable": "ts-node -r tsconfig-paths/register scripts/job-durable-smoke.ts",
     "verify:jobs:storage": "ts-node -r tsconfig-paths/register scripts/job-storage-smoke.ts",
     "verify:jobs:dispatch": "ts-node -r tsconfig-paths/register scripts/job-dispatch-smoke.ts",
     "verify:jobs:owner": "ts-node -r tsconfig-paths/register scripts/job-owner-smoke.ts",
@@ -49,7 +50,7 @@
     "verify:jobs:http": "ts-node -r tsconfig-paths/register scripts/job-http-smoke.ts",
     "verify:jobs:real": "ts-node -r tsconfig-paths/register scripts/job-http-real-smoke.ts",
     "verify:jobs:crash": "ts-node -r tsconfig-paths/register scripts/job-crash-smoke.ts",
-    "verify:jobs": "yarn verify:jobs:core && yarn verify:jobs:storage && yarn verify:jobs:dispatch && yarn verify:jobs:owner && yarn verify:job-workspace && yarn verify:jobs:pi && yarn verify:jobs:http && yarn verify:jobs:crash",
+    "verify:jobs": "yarn verify:jobs:core && yarn verify:jobs:durable && yarn verify:jobs:storage && yarn verify:jobs:dispatch && yarn verify:jobs:owner && yarn verify:job-workspace && yarn verify:jobs:pi && yarn verify:jobs:http && yarn verify:jobs:crash",
     "verify:agent-panel": "ts-node -r tsconfig-paths/register scripts/agent-panel-smoke.ts",
     "verify:agent-runs": "ts-node -r tsconfig-paths/register scripts/agent-run-management-smoke.ts",
     "verify:speech-summary": "ts-node -r tsconfig-paths/register scripts/speech-summary-smoke.ts",
@@ -60,9 +61,11 @@
     "verify:runtime-lifecycle": "ts-node -r tsconfig-paths/register scripts/runtime-lifecycle-smoke.ts"
   },
   "dependencies": {
+    "@earendil-works/chord": "1.8.0",
     "@earendil-works/pi-agent-core": "1.8.0",
     "@earendil-works/pi-ai": "1.8.0",
     "@earendil-works/pi-coding-agent": "1.8.0",
+    "@earendil-works/pi-durable": "1.8.0",
     "@human/cmux-tools": "1.0.0",
     "@human/contracts": "1.0.0",
     "@nestjs/common": "^11.2.7",
@@ -89,8 +92,6 @@
     "unist-util-visit": "^5.1.0"
   },
   "devDependencies": {
-    "@earendil-works/chord": "1.8.0",
-    "@earendil-works/pi-durable": "1.8.0",
     "@nestjs/cli": "^11.0.24",
     "@nestjs/schematics": "^11.1.0",
     "@types/better-sqlite3": "^7.6.13",

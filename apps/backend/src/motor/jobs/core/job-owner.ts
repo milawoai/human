@@ -3,7 +3,7 @@ import { JobError } from '../jobs.errors';
 import { jobDatabase, jobTransaction } from '../persistence/job-database';
 import { readJobOwner, assertJobOwner } from '../persistence/job-owner-row';
 import { jobSnapshot, type JobRow } from '../persistence/job-row';
-import type { JobSnapshot } from '../jobs.types';
+import { DURABLE_JOB_KIND, type JobSnapshot } from '../jobs.types';
 
 export interface JobHostIdentity { instanceId: string; deploymentId: string; pid: number; startedAt: string }
 export type JobProcessStatus = 'alive' | 'dead' | 'unknown';
@@ -21,7 +21,7 @@ export class JobOwner {
   acquire(): JobSnapshot[] {
     return jobTransaction(this.db, () => {
       const previous = readJobOwner(this.db);
-      const rows = this.db.prepare("SELECT * FROM motor_jobs WHERE state IN ('accepted','running','awaiting_approval','cancelling')").all() as JobRow[];
+      const rows = this.db.prepare("SELECT * FROM motor_jobs WHERE state IN ('accepted','running','awaiting_approval','cancelling','interrupted')").all() as JobRow[];
       if (previous?.instance_id === this.identity.instanceId && previous.pid === this.identity.pid
         && previous.started_at === this.identity.startedAt) {
         assertJobOwner(this.db, this.identity.instanceId); return [];
@@ -35,7 +35,7 @@ export class JobOwner {
         VALUES (1, ?, ?, ?, ?, 1, ?) ON CONFLICT(singleton) DO UPDATE SET instance_id=excluded.instance_id,
         deployment_id=excluded.deployment_id, pid=excluded.pid, started_at=excluded.started_at, active=1, updated_at=excluded.updated_at`)
         .run(this.identity.instanceId, this.identity.deploymentId, this.identity.pid, this.identity.startedAt, Date.now());
-      return this.uncertain(rows, 'previous host exited; execution outcome could not be confirmed');
+      return this.uncertain(rows, 'previous host exited; execution outcome could not be confirmed', true);
     });
   }
 
@@ -56,12 +56,15 @@ export class JobOwner {
     });
   }
 
-  private uncertain(rows: JobRow[], reason: string): JobSnapshot[] {
-    return rows.map(row => {
+  private uncertain(rows: JobRow[], reason: string, takeover = false): JobSnapshot[] {
+    return rows.filter(row => takeover || row.kind !== DURABLE_JOB_KIND).map(row => {
       const now = Date.now();
-      const result = this.db.prepare(`UPDATE motor_jobs SET state='unknown', seq=seq+1, finished_at=?, reason=?
+      const state = row.kind === DURABLE_JOB_KIND ? 'interrupted' : 'unknown';
+      const finishedAt = state === 'unknown' ? now : null;
+      const recoveryReason = row.state === 'interrupted' ? row.reason ?? reason : reason;
+      const result = this.db.prepare(`UPDATE motor_jobs SET state=?, seq=seq+1, finished_at=?, reason=?, owner_instance_id=?
         WHERE job_id=? AND owner_instance_id=? AND state=? AND seq=?`)
-        .run(now, reason, row.job_id, row.owner_instance_id, row.state, row.seq);
+        .run(state, finishedAt, recoveryReason, this.identity.instanceId, row.job_id, row.owner_instance_id, row.state, row.seq);
       if (result.changes !== 1) throw new JobError('JOB_STALE_VERSION', 'Recovery conflicted with an execution update');
       if (row.state === 'awaiting_approval') {
         this.db.prepare("UPDATE motor_job_approvals SET status='invalidated', decided_at=? WHERE job_id=? AND status='pending'")

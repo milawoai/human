@@ -8,6 +8,7 @@
         { "id": "motor.job.submit", "topic": "motor.job.submit", "kinds": ["command"], "mode": "once" },
         { "id": "motor.job.get", "topic": "motor.job.get", "kinds": ["query"], "mode": "once" },
         { "id": "motor.job.cancel", "topic": "motor.job.cancel", "kinds": ["command"], "mode": "once" },
+        { "id": "motor.job.continue", "topic": "motor.job.continue", "kinds": ["command"], "mode": "once" },
         { "id": "motor.job.result", "topic": "motor.job.result", "kinds": ["query"], "mode": "once" }
       ],
       "subscribeTopics": [], "subscribeKinds": [],

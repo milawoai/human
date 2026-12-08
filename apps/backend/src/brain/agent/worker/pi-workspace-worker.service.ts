@@ -1,3 +1,4 @@
+import { DurableWorkspaceExecutor } from './durable-workspace-executor';
 import { Injectable, OnModuleInit } from '@nestjs/common';
 import { JobsHostService } from '@/motor/jobs/core/jobs-host.service';
 import { LlmService } from '@/brain/language-center/llm.service';
@@ -18,5 +19,6 @@ export class PiWorkspaceWorkerService implements OnModuleInit {
       new WorkspacePolicy(grant.root).authorizeCwd(cwd);
       return grant.id;
     });
+    this.host.registerDurableExecutor?.(directory => new DurableWorkspaceExecutor(grants, this.llm, this.auth, directory));
   }
 }

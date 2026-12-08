@@ -1,6 +1,6 @@
 import 'reflect-metadata';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DataSource } from 'typeorm';
@@ -85,8 +85,8 @@ async function main() {
     assert.equal(delegated.job.agentId, 'claude-code');
     assert.equal((await source.query('SELECT kind FROM motor_jobs WHERE job_id = ?', [delegated.job.jobId]))[0].kind, 'agent-delegation');
     jobs.transition('scope-a', delegated.job.jobId, 1, { type: 'cancel' }, 43);
-    assert.equal((await source.query('SELECT version FROM motor_job_schema'))[0].version, 4,
-      'fresh Job databases use schema v4');
+    assert.equal((await source.query('SELECT version FROM motor_job_schema'))[0].version, 5,
+      'fresh Job databases use schema v5');
     assert.equal((await source.query('SELECT value FROM existing_fixture'))[0].value, 'preserved');
     await Promise.all(connections.map(s => s.destroy())); connections.length = 0;
     const reopened = new JobRepository(await connect(), 'owner-c'); reopened.initialize();
@@ -120,6 +120,7 @@ async function main() {
 
     const migrationSource = new DataSource({ type: 'better-sqlite3', database: join(directory, 'v3.db'), synchronize: false });
     await migrationSource.initialize(); connections.push(migrationSource);
+    jobDatabase(migrationSource).pragma('journal_mode = WAL');
     jobDatabase(migrationSource).exec(`CREATE TABLE motor_job_schema (singleton INTEGER PRIMARY KEY CHECK(singleton = 1), version INTEGER NOT NULL);
       INSERT INTO motor_job_schema VALUES (1,3);
       CREATE TABLE motor_jobs (
@@ -149,13 +150,24 @@ async function main() {
         VALUES ('legacy-v3','scope-v3','key-v3','hash-v3','{"prompt":"legacy"}','succeeded',4,'owner-v3',1,2,3,'result-v3');
       INSERT INTO motor_job_results VALUES ('result-v3','legacy-v3','legacy report','[{"path":"README.md"}]',3);`);
     const migrated = new JobRepository(migrationSource, 'owner-v3');
+    const backupPath = join(directory, 'v3.db.pre-job-schema-5');
+    writeFileSync(backupPath, 'invalid backup');
+    assert.throws(() => migrated.initialize());
+    assert.equal((await migrationSource.query('SELECT version FROM motor_job_schema'))[0].version, 3);
+    rmSync(backupPath);
     migrated.initialize(); migrated.initialize();
-    assert.equal((await migrationSource.query('SELECT version FROM motor_job_schema'))[0].version, 4);
+    const Sqlite = (await import('better-sqlite3')).default;
+    const backup = new Sqlite(backupPath, { readonly: true, fileMustExist: true });
+    try {
+      assert.equal(backup.prepare('SELECT version FROM motor_job_schema').pluck().get(), 3);
+      assert.equal(backup.prepare('SELECT report FROM motor_job_results').pluck().get(), 'legacy report');
+    } finally { backup.close(); }
+    assert.equal((await migrationSource.query('SELECT version FROM motor_job_schema'))[0].version, 5);
     assert.equal(migrated.get('scope-v3', 'legacy-v3').kind, 'pi-workspace');
     assert.equal(migrated.result('scope-v3', 'legacy-v3').report, 'legacy report');
     assert.equal(migrated.result('scope-v3', 'legacy-v3').evidence[0].path, 'README.md');
     assert.equal((await migrationSource.query('PRAGMA foreign_key_check')).length, 0);
-    console.log('PASS: v3-to-v4 migration preserves legacy jobs, results and foreign keys');
+    console.log('PASS: v3-to-v5 migration preserves history and validates the pre-migration WAL backup');
     console.log('Job storage: ALL GROUPS PASS (temporary SQLite only; no host ownership or Pi)');
   } finally {
     await Promise.all(connections.filter(s => s.isInitialized).map(s => s.destroy()));

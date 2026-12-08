@@ -36,6 +36,7 @@ TOPICS = {
     "MOTOR_JOB_SUBMIT": "motor.job.submit",
     "MOTOR_JOB_GET": "motor.job.get",
     "MOTOR_JOB_CANCEL": "motor.job.cancel",
+    "MOTOR_JOB_CONTINUE": "motor.job.continue",
     "MOTOR_JOB_RESULT": "motor.job.result",
     "MOTOR_JOB_CHANGED": "motor.job.changed",
     "MOTOR_JOB_SETTLED": "motor.job.settled",

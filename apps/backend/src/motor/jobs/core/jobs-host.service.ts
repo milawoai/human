@@ -1,5 +1,6 @@
 import { Injectable, Logger, OnModuleInit, OnApplicationBootstrap, BeforeApplicationShutdown } from '@nestjs/common';
 import { DataSource } from 'typeorm';
+import { dirname, join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { runtimeIdentity } from '../../../runtime/identity';
 import { JobRepository } from '../persistence/job.repository';
@@ -10,7 +11,7 @@ import { JobService } from './job.service';
 import { JobError } from '../jobs.errors';
 import { configuredJobPromptMaxChars } from '../jobs.config';
 import { JobEvents } from '../neural/job-events';
-import type { JobExecutor } from '../jobs.types';
+import { DURABLE_JOB_KIND, type JobExecutor, type PiWorkspaceSpec, type WorkerOutcome } from '../jobs.types';
 import { parseSubmitJob } from './job-input';
 import type { AcpAgentRegistry } from '@/motor/agent-delegation/acp/acp-agent-registry';
 
@@ -18,6 +19,10 @@ import type { AcpAgentRegistry } from '@/motor/agent-delegation/acp/acp-agent-re
 export class JobsHostService implements OnModuleInit, OnApplicationBootstrap, BeforeApplicationShutdown {
   private readonly logger = new Logger(JobsHostService.name);
   private readonly registry = new JobExecutorRegistry();
+  private durable?: JobExecutor<typeof DURABLE_JOB_KIND> & {
+    validateResume(spec: PiWorkspaceSpec, jobId: string, previouslyStarted: boolean): Promise<void>;
+    reconcile(jobId: string, cancelled: boolean): Promise<WorkerOutcome | undefined>;
+  };
   private resolveWorkspace?: (workspaceId: string | undefined, workspace: string | undefined, cwd: string) => string;
   private agentProfiles?: AcpAgentRegistry;
   private repository?: JobRepository;
@@ -54,12 +59,18 @@ export class JobsHostService implements OnModuleInit, OnApplicationBootstrap, Be
     this.resolveWorkspace = resolveWorkspace;
   }
 
+  registerDurableExecutor(factory: (directory: string) => NonNullable<JobsHostService['durable']>): void {
+    if (this.source.options.type !== 'better-sqlite3') return;
+    this.durable = factory(join(dirname(this.source.options.database), 'durable-jobs'));
+    this.registry.register(DURABLE_JOB_KIND, this.durable);
+  }
+
   registerAgentDelegationExecutor(executor: JobExecutor<'agent-delegation'>, profiles: AcpAgentRegistry): void {
     this.registry.register('agent-delegation', executor);
     this.agentProfiles = profiles;
   }
 
-  onApplicationBootstrap(): void {
+  async onApplicationBootstrap(): Promise<void> {
     if (this.failure) return;
     try {
       if (!this.resolveWorkspace) throw new JobError('JOB_NOT_READY', 'No Job workspace resolver/executor is registered');
@@ -70,10 +81,26 @@ export class JobsHostService implements OnModuleInit, OnApplicationBootstrap, Be
       this.scopeKey = createHash('sha256').update(JSON.stringify([
         process.getuid?.() ?? 'local', runtimeIdentity.deploymentId,
       ])).digest('hex');
-      this.accepting = true;
       for (const job of recovered) {
-        try { this.events.changed(job); } catch { this.logger.warn('Job recovery notification failed'); }
+        let state = job;
+        if (job.kind === DURABLE_JOB_KIND) {
+          const recoveryScope = this.repository!.recoveryScope(job.jobId);
+          let outcome: WorkerOutcome | undefined;
+          try {
+            if (!this.durable) throw new Error('Durable Job executor unavailable');
+            outcome = await this.durable.reconcile(job.jobId, job.cancelRequestedAt !== undefined);
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || job.startedAt !== undefined) {
+              state = this.repository!.transition(recoveryScope, job.jobId, job.seq, {
+                type: 'recover', reason: 'Durable execution storage could not be confirmed',
+              }, Date.now());
+            }
+          }
+          if (outcome) state = this.repository!.settle(recoveryScope, job.jobId, job.seq, outcome, Date.now());
+        }
+        try { this.events.changed(state); } catch { this.logger.warn('Job recovery notification failed'); }
       }
+      this.accepting = true;
     } catch (error) {
       this.failure = error instanceof JobError ? error : new JobError('JOB_NOT_READY', 'Job host initialization failed');
       this.logger.warn(this.failure.message);
@@ -83,6 +110,7 @@ export class JobsHostService implements OnModuleInit, OnApplicationBootstrap, Be
   submit(value: unknown) {
     this.ready();
     const input = parseSubmitJob(value, this.promptMaxChars);
+    if (input.kind === DURABLE_JOB_KIND) this.requireDurable();
     if (input.kind === 'agent-delegation') {
       if (!this.agentProfiles) throw new JobError('JOB_EXECUTOR_UNAVAILABLE', 'ACP Agent profiles are not configured');
       this.agentProfiles.require(input.spec.agentId);
@@ -95,6 +123,36 @@ export class JobsHostService implements OnModuleInit, OnApplicationBootstrap, Be
   get(jobId: string) { this.ready(); return this.service!.get(this.scopeKey, jobId); }
   result(jobId: string) { this.ready(); return this.service!.result(this.scopeKey, jobId); }
   cancel(jobId: string) { this.ready(); return this.service!.cancel(this.scopeKey, jobId); }
+
+  async continue(jobId: string, seq: number) {
+    this.ready();
+    const executor = this.requireDurable();
+    const current = this.repository!.get(this.scopeKey, jobId);
+    if (current.kind !== DURABLE_JOB_KIND || current.state !== 'interrupted') {
+      throw new JobError('JOB_INVALID_TRANSITION', 'Only interrupted Durable Jobs can continue');
+    }
+    if (current.seq !== seq) throw new JobError('JOB_STALE_VERSION', 'Job changed; refresh to continue');
+    try {
+      await executor.validateResume(this.repository!.executionSpec(this.scopeKey, jobId) as PiWorkspaceSpec, jobId, current.startedAt !== undefined);
+    } catch {
+      this.ready();
+      const reason = 'Durable Job model, credentials or workspace could not be verified';
+      const interrupted = this.repository!.transition(this.scopeKey, jobId, seq, { type: 'interrupt', reason }, Date.now());
+      this.events.changed(interrupted);
+      throw new JobError('JOB_WORKSPACE_DENIED', reason);
+    }
+    this.ready();
+    const job = this.repository!.transition(this.scopeKey, jobId, seq, { type: 'continue' }, Date.now());
+    this.dispatcher!.schedule(this.scopeKey, job);
+    return job;
+  }
+
+  private requireDurable() {
+    if (process.env.HUMAN_ENABLE_DURABLE_JOBS !== '1' || !this.durable) {
+      throw new JobError('JOB_EXECUTOR_UNAVAILABLE', 'Durable Job pilot is disabled');
+    }
+    return this.durable;
+  }
 
   beforeApplicationShutdown(): Promise<void> { return this.closing ??= this.shutdown(); }
   private async shutdown(): Promise<void> {

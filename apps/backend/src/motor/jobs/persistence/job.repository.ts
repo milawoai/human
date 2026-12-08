@@ -76,9 +76,36 @@ export class JobRepository {
     return readJobResult(this.db, jobId);
   }
 
+  recoveryScope(jobId: string): string {
+    this.ready();
+    assertJobOwner(this.db, this.ownerInstanceId);
+    const row = this.db.prepare('SELECT scope_key FROM motor_jobs WHERE job_id=? AND owner_instance_id=?')
+      .get(jobId, this.ownerInstanceId) as { scope_key: string } | undefined;
+    if (!row) throw new JobError('JOB_OWNER_MISMATCH', 'Job belongs to a different host instance');
+    return row.scope_key;
+  }
+
   executionSpec(scopeKey: string, jobId: string) {
     this.ready();
     return storedSpec(this.ownedRow(scopeKey, jobId));
+  }
+
+  reserveDurableTime(scope: string, jobId: string, initialMs: number, sliceMs: number): number {
+    return jobTransaction(this.db, () => {
+      this.ownedRow(scope, jobId);
+      const remaining = this.db.prepare('SELECT durable_budget_ms FROM motor_jobs WHERE job_id=?').pluck().get(jobId) as number | null;
+      const available = remaining ?? initialMs;
+      const reserved = Math.min(available, sliceMs);
+      this.db.prepare('UPDATE motor_jobs SET durable_budget_ms=? WHERE job_id=?').run(available - reserved, jobId);
+      return reserved;
+    });
+  }
+
+  refundDurableTime(scope: string, jobId: string, timeMs: number): void {
+    jobTransaction(this.db, () => {
+      this.ownedRow(scope, jobId);
+      this.db.prepare('UPDATE motor_jobs SET durable_budget_ms=durable_budget_ms+? WHERE job_id=?').run(timeMs, jobId);
+    });
   }
 
   beginApproval(scope: string, jobId: string, target: JobApprovalTarget, now: number, expiresAt: number) {
@@ -133,6 +160,9 @@ export class JobRepository {
       const row = this.ownedRow(scopeKey, jobId);
       const current = jobSnapshot(row);
       const next = transitionJob(current, seq, event, now);
+      if (event.type === 'continue' && this.db.prepare("SELECT 1 FROM motor_jobs WHERE state IN ('accepted','running','awaiting_approval','cancelling') LIMIT 1").get()) {
+        throw new JobError('JOB_BUSY', 'Another Job is active');
+      }
       if (row.state === 'awaiting_approval' && event.type === 'cancel') {
         this.db.prepare("UPDATE motor_job_approvals SET status='invalidated', decided_at=? WHERE job_id=? AND status='pending'")
           .run(now, jobId);
