@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Human 功能地图</title>
+  <link rel="stylesheet" href="./map.css">
+  <script type="module">
+    import { mountMap } from './map.js';
+    mountMap(document, location.protocol === 'file:' ? {} : {
+      load: async () => {
+        const response = await fetch('./capabilities.json', { cache: 'no-store' });
+        if (!response.ok) throw new Error('无法读取功能数据');
+        return response.text();
+      },
+    });
+  </script>
+</head>
+<body>
+  <main>
+    <header class="toolbar">
+      <h1>Human 功能地图</h1>
+      <div class="filters">
+        <label>查找功能 <input id="search" type="search" placeholder="例如：任务恢复"></label>
+        <label>桌面状态 <select id="status"><option value="">全部状态</option></select></label>
+      </div>
+    </header>
+    <p id="feedback" role="status" hidden></p>
+    <div class="workspace">
+      <section class="map" aria-label="功能分支">
+        <strong class="root">Human</strong>
+        <div id="branches" class="branches"></div>
+      </section>
+      <aside id="details" class="details" aria-label="功能详情"></aside>
+    </div>
+  </main>
+</body>
+</html>

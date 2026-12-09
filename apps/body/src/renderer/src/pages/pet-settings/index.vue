@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import CapabilityMapFrame from '@renderer/components/CapabilityMapFrame.vue'
 import BackendLifecyclePanel from '@renderer/components/BackendLifecyclePanel.vue'
 import ModelConfigPanel from '@renderer/components/ModelConfigPanel.vue'
 import ThemeSettings from '@renderer/components/ThemeSettings.vue'
@@ -45,7 +46,7 @@ const saving = ref(false)
 const hearingSaving = ref(false)
 const serverLoading = ref(false)
 const statusText = ref('')
-const activeTab = ref<'general' | 'modelConfig' | 'lifecycle' | 'interfaces' | 'hearing' | 'workspaces'>('general')
+const activeTab = ref<'general' | 'modelConfig' | 'lifecycle' | 'interfaces' | 'hearing' | 'workspaces' | 'capabilities'>('general')
 const serverInterfaces = ref<ServerInterfaces | null>(null)
 const live2dPetModels = ref<Live2DPetModelConfig[]>([])
 const jobWorkspaceCatalog = ref<JobWorkspaceCatalog>(createEmptyWorkspaceCatalog())
@@ -402,6 +403,14 @@ watch(activeTab, (tab) => {
       >
         Job 授权目录
       </button>
+      <button
+        class="tab-button"
+        :class="{ active: activeTab === 'capabilities' }"
+        type="button"
+        @click="activeTab = 'capabilities'"
+      >
+        功能地图
+      </button>
     </nav>
 
     <!-- 通用配置 Tab：主题 + 模型 + 启动选项 -->
@@ -477,6 +486,8 @@ watch(activeTab, (tab) => {
     <ModelConfigPanel v-else-if="activeTab === 'modelConfig'" />
 
     <!-- 服务检测 Tab -->
+    <CapabilityMapFrame v-else-if="activeTab === 'capabilities'" />
+
     <BackendLifecyclePanel v-else-if="activeTab === 'lifecycle'" />
 
     <!-- 服务接口 Tab -->

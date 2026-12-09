@@ -10,6 +10,7 @@
     "clean": "turbo run clean",
     "start:backend": "yarn workspace backend start:dev",
     "start:electron": "node scripts/start-electron.mjs",
+    "preview:feature-map": "python3 -m http.server 4174 --bind 127.0.0.1 --directory apps/body/src/renderer/feature-map",
     "build:backend": "yarn workspace backend build",
     "build:electron": "yarn workspace electron_with_serve build",
     "verify:process-boundaries": "node scripts/verify-product-process-boundaries.cjs",

@@ -1,0 +1,820 @@
+{
+  "schemaVersion": 2,
+  "auditDate": "2026-12-09",
+  "repoRevision": "2d7eb1d",
+  "capabilities": [
+    {
+      "id": "durable-recovery",
+      "title": "任务中断后继续",
+      "category": "任务与执行",
+      "implementation": "wired",
+      "desktopExposure": "test_only",
+      "priorityHint": "next",
+      "runtimePrerequisites": [
+        "backend",
+        "durable-pilot"
+      ],
+      "availableNow": true,
+      "pilot": true,
+      "verification": "existing_test_evidence",
+      "knownIssues": [
+        "durable-stop"
+      ],
+      "maintainer": {
+        "tracking": [
+          "human-bjb"
+        ],
+        "evidence": [
+          "apps/backend/src/brain/agent/worker/durable-workspace-executor.ts",
+          "apps/body/src/renderer/src/pages/agent-panel/DurableJobTest.vue"
+        ],
+        "interfaces": [
+          "topic:motor.job.continue",
+          "ipc:agent-continueDurableJob"
+        ],
+        "expansion": "优先把可恢复的只读任务接到日常会话和任务卡。"
+      },
+      "user": {
+        "summary": "关闭应用后，可以手动继续仍待执行的只读测试任务。",
+        "entry": "Agent 测试 → Durable Job 恢复",
+        "limits": "只读测试可手动继续。普通陪伴会话和外部委派尚未接入恢复。执行中取消和超时的实际停止语义需回归。"
+      }
+    },
+    {
+      "id": "agent-delegation",
+      "title": "委派外部 Agent",
+      "category": "任务与执行",
+      "implementation": "wired",
+      "desktopExposure": "limited",
+      "priorityHint": "next",
+      "runtimePrerequisites": [
+        "backend",
+        "companion-pi",
+        "agent-profile"
+      ],
+      "availableNow": true,
+      "pilot": false,
+      "verification": "static_review",
+      "knownIssues": [],
+      "maintainer": {
+        "tracking": [
+          "human-ogp",
+          "human-ogp.8"
+        ],
+        "evidence": [
+          "apps/backend/src/brain/conversation/companion-extension.ts",
+          "apps/backend/src/brain/conversation/companion-runtime.service.ts",
+          "apps/backend/src/motor/jobs/core/jobs-host.service.ts",
+          "apps/body/src/renderer/src/pages/chat-panel/index.vue"
+        ],
+        "interfaces": [],
+        "expansion": "让委派任务描述成为通用入口，目录、文本和附件按需传递，由执行器处理资源。"
+      },
+      "user": {
+        "summary": "可以让已接入的子 Agent 做只读工程分析并在聊天中查看结果。",
+        "entry": "陪伴会话 → 子 Agent 任务卡",
+        "limits": "输入要求工程路径；Job 宿主统一解析授权目录。Claude、OpenCode、ZCode 的真人回测覆盖不同。"
+      }
+    },
+    {
+      "id": "background-jobs",
+      "title": "后台任务与报告",
+      "category": "任务与执行",
+      "implementation": "wired",
+      "desktopExposure": "limited",
+      "priorityHint": "next",
+      "runtimePrerequisites": [
+        "backend"
+      ],
+      "availableNow": true,
+      "pilot": false,
+      "verification": "static_review",
+      "knownIssues": [],
+      "maintainer": {
+        "tracking": [
+          "human-bf1.1",
+          "human-43t",
+          "human-5au"
+        ],
+        "evidence": [
+          "apps/backend/src/motor/jobs/neural/job-handler.ts",
+          "apps/backend/src/brain/agent/worker/pi-workspace-executor.ts",
+          "apps/body/src/renderer/src/pages/chat-panel/index.vue"
+        ],
+        "interfaces": [
+          "topic:motor.job.submit",
+          "topic:motor.job.get",
+          "topic:motor.job.result",
+          "topic:motor.job.cancel",
+          "event:motor.job.changed"
+        ],
+        "expansion": "把 Job 生命周期与工具参数分开，复用任务卡并提供统一历史。"
+      },
+      "user": {
+        "summary": "任务受理后可以用同一个 ID 查状态、取消和取结果。",
+        "entry": "陪伴会话任务卡、Agent 测试及设置内的授权目录",
+        "limits": "会话任务卡使用约 1.5 秒轮询。后端同时提供推送事件。清除任务卡只移除界面引用，仍无通用提交和历史清理入口。"
+      }
+    },
+    {
+      "id": "job-approval",
+      "title": "任务运行中的文件审批",
+      "category": "任务与执行",
+      "implementation": "wired",
+      "desktopExposure": "limited",
+      "priorityHint": "later",
+      "runtimePrerequisites": [
+        "backend",
+        "desktop-approval"
+      ],
+      "availableNow": true,
+      "pilot": false,
+      "verification": "static_review",
+      "knownIssues": [],
+      "maintainer": {
+        "tracking": [
+          "human-d0w"
+        ],
+        "evidence": [
+          "apps/backend/src/motor/jobs/approval/request-approval.ts",
+          "apps/body/src/main/services/backend-lifecycle/job-approval-frames.ts"
+        ],
+        "interfaces": [],
+        "expansion": "保持审批绑定执行器的具体资源，把通用 Job 目录授权和单次操作许可分清。"
+      },
+      "user": {
+        "summary": "后台任务可以停在申请访问的步骤，等待桌面确认。",
+        "entry": "Electron 托管后端的原生确认窗口",
+        "limits": "桌面可达场景集中在外部 Agent 越界读请求。工作区 Worker 有审批实现与测试，其提交缺少日常桌面入口。"
+      }
+    },
+    {
+      "id": "agent-run-control",
+      "title": "Agent 执行、进度与取消",
+      "category": "会话与工具",
+      "implementation": "wired",
+      "desktopExposure": "test_only",
+      "priorityHint": "next",
+      "runtimePrerequisites": [
+        "backend"
+      ],
+      "availableNow": true,
+      "pilot": false,
+      "verification": "static_review",
+      "knownIssues": [
+        "agent-events-endpoint"
+      ],
+      "maintainer": {
+        "tracking": [
+          "human-152"
+        ],
+        "evidence": [
+          "apps/backend/src/brain/agent/brain-agent.service.ts",
+          "apps/body/src/renderer/src/pages/agent-panel/index.vue"
+        ],
+        "interfaces": [
+          "topic:brain.agent.run",
+          "topic:brain.agent.coding.run"
+        ],
+        "expansion": "复用可读的执行事件和取消体验，让日常会话也能显示必要的工具进度。"
+      },
+      "user": {
+        "summary": "可观察模型和工具执行过程并停止任务。",
+        "entry": "Agent 测试 → Pi Agent",
+        "limits": "默认无工具；可切换工具预设。独立编码运行入口未找到产品调用。测试面板没有暴露系统提示词、工作目录、路由模式等高级参数。"
+      }
+    },
+    {
+      "id": "tool-routing",
+      "title": "选择合适的工具",
+      "category": "会话与工具",
+      "implementation": "wired",
+      "desktopExposure": "limited",
+      "priorityHint": "next",
+      "runtimePrerequisites": [
+        "backend"
+      ],
+      "availableNow": true,
+      "pilot": false,
+      "verification": "static_review",
+      "knownIssues": [],
+      "maintainer": {
+        "tracking": [
+          "human-6n4"
+        ],
+        "evidence": [
+          "apps/backend/src/brain/basal-ganglia/tool-router.service.ts",
+          "apps/backend/src/brain/conversation/companion-runtime.service.ts",
+          "apps/backend/src/brain/agent/brain-agent.service.ts"
+        ],
+        "interfaces": [
+          "topic:brain.agent.router.status",
+          "topic:brain.agent.router.decide"
+        ],
+        "expansion": "在接入更多日常工具后，用现有测试入口验证命中、漏选和回退，再逐步扩大默认范围。"
+      },
+      "user": {
+        "summary": "系统可按输入筛选候选工具，减少无关工具暴露。",
+        "entry": "后端内部路由，Agent 测试或陪伴委派路径",
+        "limits": "默认 shadow。后端状态接口带日志并支持内存配置调整，未找到桌面日志读取入口。部分 topic 尚未纳入共享契约。"
+      }
+    },
+    {
+      "id": "memory-retrieval",
+      "title": "本地资料检索与引用",
+      "category": "内容与记忆",
+      "implementation": "wired",
+      "desktopExposure": "backend_only",
+      "priorityHint": "next",
+      "runtimePrerequisites": [
+        "backend"
+      ],
+      "availableNow": false,
+      "pilot": false,
+      "verification": "static_review",
+      "knownIssues": [],
+      "maintainer": {
+        "tracking": [
+          "human-3tj"
+        ],
+        "evidence": [
+          "apps/backend/src/brain/hippocampus/api/memory-neural.service.ts",
+          "apps/backend/src/brain/hippocampus/ingest/obsidian-scanner.ts",
+          "apps/backend/src/brain/cortex/brain-cortex.service.ts"
+        ],
+        "interfaces": [
+          "topic:brain.hippocampus.memory.search",
+          "topic:brain.hippocampus.memory.reindex"
+        ],
+        "expansion": "先开放资料源设置和有来源的检索，再考虑日常会话中的自动引用。"
+      },
+      "user": {
+        "summary": "可以索引本地 Markdown 并检索带来源的内容片段。",
+        "entry": "日常提问可引用本地资料，暂无专用管理界面",
+        "limits": "日常提问两条路径默认请求检索。缺少配置的资料目录和自动索引时，可能没有可引用结果。通用补全接口的 useMemory 参数属于另一条调用链。"
+      }
+    },
+    {
+      "id": "tool-registry",
+      "title": "插件工具目录与调用",
+      "category": "会话与工具",
+      "implementation": "wired",
+      "desktopExposure": "limited",
+      "priorityHint": "later",
+      "runtimePrerequisites": [
+        "backend"
+      ],
+      "availableNow": true,
+      "pilot": false,
+      "verification": "static_review",
+      "knownIssues": [],
+      "maintainer": {
+        "tracking": [
+          "human-0rs"
+        ],
+        "evidence": [
+          "apps/backend/src/motor/motor-tool-runner/motor-tool-runner.service.ts",
+          "apps/body/src/main/services/live2d/tts.ts",
+          "apps/body/src/main/services/backend-lifecycle/health-probe.ts"
+        ],
+        "interfaces": [
+          "topic:motor.tool.list",
+          "topic:motor.tool.status",
+          "topic:motor.tool.execute"
+        ],
+        "expansion": "先提供面向用户的能力目录和可用状态，再考虑按权限开放配置。"
+      },
+      "user": {
+        "summary": "应用可发现已注册的工具，并按统一接口调用。",
+        "entry": "桌面 TTS 桥、Agent 测试及内部健康检查",
+        "limits": "现有桥用于语音、测试和健康探测。后端另有插件安装、重载、状态和事件接口，未找到图形管理入口。工具级停用是否已接通需按实际配置写入路径核实。"
+      }
+    },
+    {
+      "id": "model-oauth",
+      "title": "模型 OAuth 登录",
+      "category": "设置与诊断",
+      "implementation": "wired",
+      "desktopExposure": "backend_only",
+      "priorityHint": "next",
+      "runtimePrerequisites": [
+        "backend"
+      ],
+      "availableNow": false,
+      "pilot": false,
+      "verification": "static_review",
+      "knownIssues": [],
+      "maintainer": {
+        "tracking": [
+          "human-48b",
+          "human-33k"
+        ],
+        "evidence": [
+          "apps/backend/src/brain/cortex/brain-cortex.service.ts",
+          "apps/backend/src/brain/language-center/provider-auth.service.ts",
+          "apps/body/src/renderer/src/components/model-config/ModelProfileForm.vue"
+        ],
+        "interfaces": [
+          "topic:brain.language.oauth.login"
+        ],
+        "expansion": "在现有模型设置中补授权、状态和续期体验。"
+      },
+      "user": {
+        "summary": "后端具备查询支持的 OAuth 提供方并发起登录的接口。",
+        "entry": "无专用桌面登录入口；模型页可展示 OAuth 档案",
+        "limits": "可查看已有 OAuth 档案，暂无桌面登录入口。需要 OAuth 的内置档案可能无法从新环境完成授权。"
+      }
+    },
+    {
+      "id": "automation-library",
+      "title": "桌面动作集管理",
+      "category": "桌面自动化",
+      "implementation": "api_present",
+      "desktopExposure": "backend_only",
+      "priorityHint": "investigate",
+      "runtimePrerequisites": [
+        "backend"
+      ],
+      "availableNow": false,
+      "pilot": false,
+      "verification": "static_review",
+      "knownIssues": [],
+      "maintainer": {
+        "tracking": "待确认",
+        "evidence": [
+          "apps/backend/src/motor/motor-animation/automation.controller.ts",
+          "apps/backend/src/motor/motor-animation/automation-neural.service.ts",
+          "apps/body/src/renderer/src/api/README-automation.md"
+        ],
+        "interfaces": [
+          "route:GET auto-mate"
+        ],
+        "expansion": "先核对哪些动作还可执行，再决定是否恢复可视化编辑与运行入口。"
+      },
+      "user": {
+        "summary": "现有接口能保存、查询、导入和导出桌面动作集。",
+        "entry": "桌面文本输入链仍有调用；动作集管理页未找到",
+        "limits": "后端有动作集管理与执行路由，包含点击、按键、滚动；未发现桌面调用，真机执行待验证。"
+      }
+    },
+    {
+      "id": "daily-logs",
+      "title": "桌面日志与排错记录",
+      "category": "设置与诊断",
+      "implementation": "wired",
+      "desktopExposure": "diagnostic_only",
+      "priorityHint": "later",
+      "runtimePrerequisites": [],
+      "availableNow": false,
+      "pilot": false,
+      "verification": "static_review",
+      "knownIssues": [],
+      "maintainer": {
+        "tracking": [
+          "human-i0s"
+        ],
+        "evidence": [
+          "apps/body/src/main/index.ts",
+          "apps/body/src/main/services/logging/daily-log.ts",
+          "apps/body/src/main/services/backend-lifecycle/rotating-log.ts"
+        ],
+        "interfaces": [],
+        "expansion": "在现有诊断页复用日志能力，增加定位、筛选和脱敏导出。"
+      },
+      "user": {
+        "summary": "应用可记录每日日志，帮助排查启动和后端问题。",
+        "entry": "后端诊断与应用日志链",
+        "limits": "日志实际写入；未发现通用历史日志浏览与筛选页。"
+      }
+    },
+    {
+      "id": "acp-host",
+      "title": "外部 Agent 接入与诊断",
+      "category": "设置与诊断",
+      "implementation": "wired",
+      "desktopExposure": "limited",
+      "priorityHint": "later",
+      "runtimePrerequisites": [
+        "backend",
+        "agent-profile"
+      ],
+      "availableNow": true,
+      "pilot": false,
+      "verification": "static_review",
+      "knownIssues": [],
+      "maintainer": {
+        "tracking": [
+          "human-ogp.8"
+        ],
+        "evidence": [
+          "apps/backend/src/motor/agent-delegation/acp/acp-agent-registry.ts",
+          "apps/backend/src/motor/agent-delegation/acp/acp-stdio-transport.ts",
+          "apps/backend/package.json"
+        ],
+        "interfaces": [],
+        "expansion": "在现有 Agent 测试入口观察连接状态、支持能力和诊断，后续再做用户设置。"
+      },
+      "user": {
+        "summary": "Human 可通过 ACP 连接已注册的外部 Agent。",
+        "entry": "陪伴会话的已注册委派项；其余能力主要靠后端 smoke",
+        "limits": "通用 Host 与已注册 profile 已被委派复用。独立探针中的握手、MCP 或取消结果不能等同于某个产品入口已接通。"
+      }
+    },
+    {
+      "id": "workspace-file-job",
+      "title": "工作区文件读写任务",
+      "category": "任务与执行",
+      "implementation": "wired",
+      "desktopExposure": "backend_only",
+      "priorityHint": "next",
+      "runtimePrerequisites": [
+        "backend"
+      ],
+      "availableNow": false,
+      "pilot": false,
+      "verification": "static_review",
+      "knownIssues": [],
+      "maintainer": {
+        "tracking": [
+          "human-bf1.1"
+        ],
+        "evidence": [
+          "apps/backend/src/brain/agent/worker/pi-workspace-executor.ts"
+        ],
+        "interfaces": [],
+        "expansion": "扩展范围待确认"
+      },
+      "user": {
+        "summary": "可以在授权范围内执行读取、列目录与受控写入。",
+        "entry": "暂无桌面提交入口",
+        "limits": "需要工作区授权，涉及额外访问时可能需要确认。"
+      }
+    },
+    {
+      "id": "local-automation-service",
+      "title": "本地自动化接口",
+      "category": "桌面自动化",
+      "implementation": "wired",
+      "desktopExposure": "limited",
+      "priorityHint": "investigate",
+      "runtimePrerequisites": [],
+      "availableNow": true,
+      "pilot": false,
+      "verification": "static_review",
+      "knownIssues": [
+        "local-service-boundary"
+      ],
+      "maintainer": {
+        "tracking": "待确认",
+        "evidence": [
+          "apps/body/src/main/server/index.ts",
+          "apps/body/src/main/server/routes/mcp.ts"
+        ],
+        "interfaces": [],
+        "expansion": "扩展范围待确认"
+      },
+      "user": {
+        "summary": "可通过本地服务接入桌面自动化。",
+        "entry": "设置 → 服务接口",
+        "limits": "只做静态确认，扩大开放前先完成鉴权和网络绑定整改。"
+      }
+    },
+    {
+      "id": "agent-session-history",
+      "title": "Agent 会话历史",
+      "category": "会话与工具",
+      "implementation": "wired",
+      "desktopExposure": "test_only",
+      "priorityHint": "next",
+      "runtimePrerequisites": [
+        "backend"
+      ],
+      "availableNow": true,
+      "pilot": false,
+      "verification": "static_review",
+      "knownIssues": [],
+      "maintainer": {
+        "tracking": [
+          "human-152",
+          "human-z9z"
+        ],
+        "evidence": [
+          "apps/backend/src/brain/agent/agent-session.store.ts",
+          "apps/backend/src/brain/conversation/brain-conversation.service.ts"
+        ],
+        "interfaces": [],
+        "expansion": "扩展范围待确认"
+      },
+      "user": {
+        "summary": "可以在测试面板重新打开已有会话。",
+        "entry": "Agent 测试 → 恢复最近会话",
+        "limits": "普通陪伴会话有当前会话和内容读取，暂无全历史选择入口。"
+      }
+    },
+    {
+      "id": "tool-plugin-management",
+      "title": "工具插件管理",
+      "category": "设置与诊断",
+      "implementation": "api_present",
+      "desktopExposure": "backend_only",
+      "priorityHint": "later",
+      "runtimePrerequisites": [
+        "backend"
+      ],
+      "availableNow": false,
+      "pilot": false,
+      "verification": "static_review",
+      "knownIssues": [],
+      "maintainer": {
+        "tracking": [
+          "human-0rs"
+        ],
+        "evidence": [
+          "apps/backend/src/motor/motor-tool-runner/core/tool-descriptor.ts"
+        ],
+        "interfaces": [
+          "topic:motor.tool.reload",
+          "topic:motor.tool.install"
+        ],
+        "expansion": "扩展范围待确认"
+      },
+      "user": {
+        "summary": "后端有工具插件维护接口。",
+        "entry": "暂无图形入口",
+        "limits": "安装、重载和启停的实际使用范围需分别验证。"
+      }
+    },
+    {
+      "id": "companion-chat",
+      "title": "陪伴对话",
+      "category": "会话与工具",
+      "implementation": "wired",
+      "desktopExposure": "daily",
+      "priorityHint": "later",
+      "runtimePrerequisites": [
+        "backend"
+      ],
+      "availableNow": true,
+      "pilot": false,
+      "verification": "static_review",
+      "knownIssues": [],
+      "maintainer": {
+        "tracking": [
+          "human-z9z"
+        ],
+        "evidence": [
+          "apps/backend/src/brain/cortex/brain-cortex.service.ts",
+          "apps/body/src/renderer/src/pages/chat-panel/index.vue"
+        ],
+        "interfaces": [],
+        "expansion": "扩展范围待确认"
+      },
+      "user": {
+        "summary": "可以在桌面和秘书多轮对话。",
+        "entry": "桌宠 → 陪伴会话",
+        "limits": "会话持久化与外部委派需启用 Pi 运行时。"
+      }
+    },
+    {
+      "id": "voice-input",
+      "title": "语音输入",
+      "category": "语音与桌面",
+      "implementation": "wired",
+      "desktopExposure": "daily",
+      "priorityHint": "later",
+      "runtimePrerequisites": [
+        "backend"
+      ],
+      "availableNow": true,
+      "pilot": false,
+      "verification": "static_review",
+      "knownIssues": [
+        "asr-local-path",
+        "asr-model-reload",
+        "recording-clear-ipc"
+      ],
+      "maintainer": {
+        "tracking": "待确认",
+        "evidence": [
+          "apps/python-service/module/sensory/sensory_hearing/controllers.py"
+        ],
+        "interfaces": [],
+        "expansion": "扩展范围待确认"
+      },
+      "user": {
+        "summary": "可以录音并将语音转成文字。",
+        "entry": "桌宠 → 语音输入",
+        "limits": "需要本地语音后端与可用模型。"
+      }
+    },
+    {
+      "id": "speech-summary",
+      "title": "回复播报",
+      "category": "语音与桌面",
+      "implementation": "wired",
+      "desktopExposure": "daily",
+      "priorityHint": "later",
+      "runtimePrerequisites": [
+        "backend"
+      ],
+      "availableNow": true,
+      "pilot": false,
+      "verification": "static_review",
+      "knownIssues": [],
+      "maintainer": {
+        "tracking": [
+          "human-op5"
+        ],
+        "evidence": [
+          "apps/body/src/main/services/live2d/tts.ts"
+        ],
+        "interfaces": [],
+        "expansion": "扩展范围待确认"
+      },
+      "user": {
+        "summary": "可以听取回复的语音总结。",
+        "entry": "陪伴会话或 Agent 测试的播报选项",
+        "limits": "需要已配置的语音合成工具。"
+      }
+    },
+    {
+      "id": "model-settings",
+      "title": "模型配置",
+      "category": "设置与诊断",
+      "implementation": "wired",
+      "desktopExposure": "daily",
+      "priorityHint": "later",
+      "runtimePrerequisites": [
+        "backend"
+      ],
+      "availableNow": true,
+      "pilot": false,
+      "verification": "static_review",
+      "knownIssues": [],
+      "maintainer": {
+        "tracking": [
+          "human-48b"
+        ],
+        "evidence": [
+          "apps/body/src/renderer/src/components/ModelConfigPanel.vue"
+        ],
+        "interfaces": [],
+        "expansion": "扩展范围待确认"
+      },
+      "user": {
+        "summary": "可以添加模型配置、切换模型和测试连接。",
+        "entry": "设置 → 模型配置",
+        "limits": "OAuth 登录有独立缺口。"
+      }
+    }
+  ],
+  "reviewMethod": "静态代码复核。当前运行环境和全部应用链路待实测。",
+  "labels": {
+    "desktopExposure": {
+      "daily": "日常入口",
+      "limited": "场景受限",
+      "test_only": "仅测试入口",
+      "backend_only": "暂无专用入口",
+      "diagnostic_only": "内部诊断"
+    },
+    "implementation": {
+      "wired": "已有实现与接线",
+      "api_present": "已有接口，端到端待核",
+      "internal_only": "有内部实现，暂无可用入口"
+    },
+    "verification": {
+      "static_review": "静态复核",
+      "existing_test_evidence": "已有测试证据",
+      "needs_verification": "待验证"
+    }
+  },
+  "prerequisiteDefinitions": {
+    "backend": "需要兼容的后端。源码启动可托管，打包态托管解析直接拒绝，需连接外部后端。",
+    "companion-pi": "陪伴会话默认 legacy。Pi 会话持久化和委派需 HUMAN_COMPANION_RUNTIME=pi。发布时需核对有效配置。",
+    "desktop-approval": "运行期文件审批需 Electron 托管后端提供审批通道。",
+    "durable-pilot": "Durable 只读试点需后端启用。仓库启动脚本为托管后端默认开启。",
+    "agent-profile": "外部 Agent 按本机可解析情况逐个注册。实际可选项随环境变化。"
+  },
+  "expansionPaths": [
+    {
+      "id": "tasks",
+      "title": "后台任务与委派",
+      "summary": "把任务生命周期与工具参数分开。扩大通用委派入口，并继续推进任务历史清理。"
+    },
+    {
+      "id": "conversation",
+      "title": "日常会话用上已有能力",
+      "summary": "先验证只读恢复、工具路由和有来源的资料检索。"
+    },
+    {
+      "id": "settings",
+      "title": "统一测试和诊断",
+      "summary": "复用 Agent 测试入口，按设置场景补登录、插件和诊断。"
+    }
+  ],
+  "followUps": [
+    {
+      "id": "agent-events-endpoint",
+      "state": "confirmed_static",
+      "tracking": "human-086",
+      "title": "Agent 测试实时事件写死端口",
+      "evidence": [
+        "apps/body/src/main/services/agent/index.ts:49",
+        "apps/body/src/main/services/neural/impl/neural-http.ts:15"
+      ],
+      "remediation": "复用共享 Neural 端点，并验证非默认端口与切换。"
+    },
+    {
+      "id": "asr-local-path",
+      "state": "confirmed_static",
+      "tracking": "human-vks",
+      "title": "ASR 模型和 VAD 写死开发机绝对路径",
+      "evidence": [
+        "apps/python-service/module/sensory/sensory_hearing/config.py:30",
+        "apps/python-service/module/sensory/sensory_hearing/config.py:42",
+        "apps/python-service/module/sensory/sensory_hearing/impl/sherpa_onnx_funasr_service.py:26"
+      ],
+      "remediation": "统一解析可配置的模型根目录与 VAD 文件，干净环境下检查缺失提示。"
+    },
+    {
+      "id": "local-service-boundary",
+      "state": "confirmed_static",
+      "tracking": "待确认",
+      "title": "本地自动化服务的监听与鉴权边界需收紧",
+      "remediation": "默认限制为本机，增加身份校验，审查高权限操作暴露并验证拒绝未授权请求。"
+    },
+    {
+      "id": "recording-clear-ipc",
+      "state": "confirmed_static",
+      "tracking": "待确认",
+      "title": "清除录音目录调用缺少已注册 IPC",
+      "remediation": "改用受支持的设置写入方式并验证清除后重开。"
+    },
+    {
+      "id": "asr-model-reload",
+      "state": "needs_verification",
+      "tracking": "待确认",
+      "title": "热切换录音模型是否重载待测",
+      "remediation": "先验证已加载后切换，再接入可观察的重载。"
+    },
+    {
+      "id": "hearing-event-contract",
+      "state": "needs_verification",
+      "tracking": "human-dbf",
+      "title": "录音结束事件的契约与实际发送路径待对齐",
+      "remediation": "核实当前消费者与结束事件，确定迁移后同步三端。"
+    },
+    {
+      "id": "durable-stop",
+      "state": "needs_verification",
+      "tracking": "human-bjb",
+      "title": "Durable 活跃执行的取消和预算用尽待回归",
+      "remediation": "现有代码有 AbortSignal 和提交中止调用，分开验证已入队和已开始的执行，检查模型、工具与槽位确实停止或释放。"
+    }
+  ],
+  "candidateAppendix": [
+    {
+      "title": "服务总线诊断",
+      "implementation": "api_present",
+      "evidence": "apps/backend/src/neural/neural-http/neural-http.controller.ts",
+      "tracking": "待确认"
+    },
+    {
+      "title": "cmux 终端工具插件",
+      "implementation": "internal_only",
+      "evidence": "packages/human-tools/cmux-tools/config/cmux.json",
+      "tracking": "待确认"
+    },
+    {
+      "title": "长音频离线转录与实时推流识别",
+      "implementation": "api_present",
+      "evidence": "apps/python-service/module/sensory/sensory_hearing/controllers.py",
+      "tracking": "待确认"
+    },
+    {
+      "title": "通用模型补全",
+      "implementation": "api_present",
+      "evidence": "apps/backend/src/brain/cortex/brain-cortex.service.ts",
+      "tracking": "待确认"
+    },
+    {
+      "title": "备用 ASR 引擎可达性",
+      "implementation": "internal_only",
+      "evidence": "apps/python-service/module/sensory/sensory_hearing/controllers.py",
+      "tracking": "待确认"
+    },
+    {
+      "title": "模型档案同步到 Pi CLI",
+      "implementation": "internal_only",
+      "evidence": "apps/backend/src/brain/language-center/pi-model-registry.service.ts",
+      "tracking": "待确认"
+    },
+    {
+      "title": "批量校验模型配置",
+      "implementation": "internal_only",
+      "evidence": "apps/body/src/main/services/modelConfig/index.ts",
+      "tracking": "待确认"
+    }
+  ],
+  "legacyAppendix": "未挂载界面待复核：语言切换、环境变量编辑、通用表单与布局、悬浮窗、通用子窗口和文件工具。先检查路由与调用，再决定保留。"
+}
