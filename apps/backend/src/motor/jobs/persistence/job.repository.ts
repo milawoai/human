@@ -43,7 +43,7 @@ export class JobRepository {
     return jobTransaction(this.db, () => {
       const row = this.db.prepare('SELECT * FROM motor_jobs WHERE scope_key = ? AND idempotency_key = ?')
         .get(scopeKey, input.idempotencyKey) as JobRow | undefined;
-      const busy = !!this.db.prepare("SELECT 1 FROM motor_jobs WHERE state IN ('accepted','running','awaiting_approval','cancelling') LIMIT 1").get();
+      const busy = !!this.db.prepare("SELECT 1 FROM motor_jobs WHERE state IN ('accepted','running','awaiting_approval','cancelling') OR execution_fenced=1 LIMIT 1").get();
       const decision = decideJobAdmission(request, row ? { scopeKey: row.scope_key,
         idempotencyKey: row.idempotency_key, specHash: row.spec_hash, jobId: row.job_id, state: row.state } : undefined, busy);
       if (decision.kind === 'reuse') return { job: jobSnapshot(row!), reused: true };
@@ -160,7 +160,7 @@ export class JobRepository {
       const row = this.ownedRow(scopeKey, jobId);
       const current = jobSnapshot(row);
       const next = transitionJob(current, seq, event, now);
-      if (event.type === 'continue' && this.db.prepare("SELECT 1 FROM motor_jobs WHERE state IN ('accepted','running','awaiting_approval','cancelling') LIMIT 1").get()) {
+      if (event.type === 'continue' && this.db.prepare("SELECT 1 FROM motor_jobs WHERE state IN ('accepted','running','awaiting_approval','cancelling') OR execution_fenced=1 LIMIT 1").get()) {
         throw new JobError('JOB_BUSY', 'Another Job is active');
       }
       if (row.state === 'awaiting_approval' && event.type === 'cancel') {

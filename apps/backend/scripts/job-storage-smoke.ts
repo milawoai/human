@@ -85,8 +85,8 @@ async function main() {
     assert.equal(delegated.job.agentId, 'claude-code');
     assert.equal((await source.query('SELECT kind FROM motor_jobs WHERE job_id = ?', [delegated.job.jobId]))[0].kind, 'agent-delegation');
     jobs.transition('scope-a', delegated.job.jobId, 1, { type: 'cancel' }, 43);
-    assert.equal((await source.query('SELECT version FROM motor_job_schema'))[0].version, 5,
-      'fresh Job databases use schema v5');
+    assert.equal((await source.query('SELECT version FROM motor_job_schema'))[0].version, 6,
+      'fresh Job databases use schema v6');
     assert.equal((await source.query('SELECT value FROM existing_fixture'))[0].value, 'preserved');
     await Promise.all(connections.map(s => s.destroy())); connections.length = 0;
     const reopened = new JobRepository(await connect(), 'owner-c'); reopened.initialize();
@@ -162,12 +162,12 @@ async function main() {
       assert.equal(backup.prepare('SELECT version FROM motor_job_schema').pluck().get(), 3);
       assert.equal(backup.prepare('SELECT report FROM motor_job_results').pluck().get(), 'legacy report');
     } finally { backup.close(); }
-    assert.equal((await migrationSource.query('SELECT version FROM motor_job_schema'))[0].version, 5);
+    assert.equal((await migrationSource.query('SELECT version FROM motor_job_schema'))[0].version, 6);
     assert.equal(migrated.get('scope-v3', 'legacy-v3').kind, 'pi-workspace');
     assert.equal(migrated.result('scope-v3', 'legacy-v3').report, 'legacy report');
     assert.equal(migrated.result('scope-v3', 'legacy-v3').evidence[0].path, 'README.md');
     assert.equal((await migrationSource.query('PRAGMA foreign_key_check')).length, 0);
-    console.log('PASS: v3-to-v5 migration preserves history and validates the pre-migration WAL backup');
+    console.log('PASS: v3-to-v6 migration preserves history and validates the pre-migration WAL backup');
     console.log('Job storage: ALL GROUPS PASS (temporary SQLite only; no host ownership or Pi)');
   } finally {
     await Promise.all(connections.filter(s => s.isInitialized).map(s => s.destroy()));
