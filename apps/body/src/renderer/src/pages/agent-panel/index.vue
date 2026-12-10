@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onMounted, onUnmounted, reactive, ref } from 'vue'
 import DurableJobTest from './DurableJobTest.vue'
+import PlanJobPanel from './PlanJobPanel.vue'
 import type { IpcProxy } from '@renderer/plugin/ipc'
 import { applyAgentEvent, readAgentMessage, readRunObservation } from '@shared/agent-panel'
 import type { AgentPanelState } from '@shared/agent-panel'
@@ -244,9 +245,11 @@ onUnmounted(() => {
       <select v-model="mode">
         <option value="agent">Pi Agent</option>
         <option value="durable">Durable Job 恢复</option>
+        <option value="plan">通用 Job</option>
       </select>
     </label>
     <DurableJobTest v-if="mode === 'durable'" />
+    <PlanJobPanel v-else-if="mode === 'plan'" />
     <template v-else>
     <section class="controls" aria-label="会话与模型">
       <button :disabled="busy || loading" @click="newSession">新会话</button>

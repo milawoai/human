@@ -66,6 +66,10 @@ export class JobOwner {
         WHERE job_id=? AND owner_instance_id=? AND state=? AND seq=?`)
         .run(state, finishedAt, recoveryReason, this.identity.instanceId, row.job_id, row.owner_instance_id, row.state, row.seq);
       if (result.changes !== 1) throw new JobError('JOB_STALE_VERSION', 'Recovery conflicted with an execution update');
+      if (String(row.kind) === 'execution-plan') {
+        this.db.prepare(`UPDATE motor_job_plan_steps SET state=CASE WHEN state='running' THEN 'needs_reconciliation' ELSE 'skipped' END
+          WHERE job_id=? AND state IN ('running','pending')`).run(row.job_id);
+      }
       if (row.state === 'awaiting_approval') {
         this.db.prepare("UPDATE motor_job_approvals SET status='invalidated', decided_at=? WHERE job_id=? AND status='pending'")
           .run(now, row.job_id);

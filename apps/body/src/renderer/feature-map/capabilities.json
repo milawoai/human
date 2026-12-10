@@ -666,6 +666,42 @@
         "entry": "设置 → 模型配置",
         "limits": "OAuth 登录有独立缺口。"
       }
+    },
+    {
+      "id": "generic-plan-jobs",
+      "title": "通用后台任务",
+      "category": "任务与执行",
+      "implementation": "wired",
+      "desktopExposure": "test_only",
+      "priorityHint": "next",
+      "runtimePrerequisites": [
+        "backend",
+        "plan-job-pilot"
+      ],
+      "availableNow": true,
+      "pilot": true,
+      "verification": "existing_test_evidence",
+      "knownIssues": [],
+      "maintainer": {
+        "tracking": [
+          "human-95v"
+        ],
+        "evidence": [
+          "apps/backend/src/motor/jobs/plan/plan-job.controller.ts",
+          "apps/body/src/renderer/src/pages/agent-panel/PlanJobPanel.vue"
+        ],
+        "interfaces": [
+          "http:POST /runtime/plan-jobs",
+          "http:GET /runtime/plan-jobs/:id",
+          "http:GET /runtime/plan-jobs/:id/result"
+        ],
+        "expansion": "按需接入更多工具，步骤恢复作为执行能力选项。"
+      },
+      "user": {
+        "summary": "提交一项包含两个本地步骤的任务，并用同一个任务号查状态和取结果。",
+        "entry": "Agent 测试 → 通用 Job",
+        "limits": "当前演示为统计文本字符数并生成报告。已完成结果可再次查询，中断中的执行不自动恢复。"
+      }
     }
   ],
   "reviewMethod": "静态代码复核。当前运行环境和全部应用链路待实测。",
@@ -693,7 +729,8 @@
     "companion-pi": "陪伴会话默认 legacy。Pi 会话持久化和委派需 HUMAN_COMPANION_RUNTIME=pi。发布时需核对有效配置。",
     "desktop-approval": "运行期文件审批需 Electron 托管后端提供审批通道。",
     "durable-pilot": "Durable 只读试点需后端启用。仓库启动脚本为托管后端默认开启。",
-    "agent-profile": "外部 Agent 按本机可解析情况逐个注册。实际可选项随环境变化。"
+    "agent-profile": "外部 Agent 按本机可解析情况逐个注册。实际可选项随环境变化。",
+    "plan-job-pilot": "通用 Job 测试需要 Electron 本次启动托管后端。源码开发启动器默认开启计划 Job，外接后端不提供该桌面入口。"
   },
   "expansionPaths": [
     {

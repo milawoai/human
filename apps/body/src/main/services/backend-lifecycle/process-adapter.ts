@@ -94,6 +94,25 @@ export class ProcessBackendPorts implements BackendPorts {
       catch (error) { signal.throwIfAborted(); return false }
     }, { now: Date.now, sleep: (ms, abort) => sleep(ms, undefined, { signal: abort }) }, signal, 120000, 500)
   }
+  async requestPlanJob(action: 'submit' | 'status' | 'result', value: unknown) {
+    const record = this.records.get('node')
+    if (!record || !isRunning(record)) throw Error('通用 Job 需要本次桌面启动托管的后端')
+    if (action !== 'submit' && (typeof value !== 'string' || !/^[a-f0-9-]{36}$/.test(value))) {
+      throw Error('任务编号无效')
+    }
+    const identity = await this.probeClient.identity('node', AbortSignal.timeout(1500))
+    if (identity.instanceId !== record.instanceId) throw Error('后端实例已更换')
+    const suffix = action === 'submit' ? '' : '/' + value + (action === 'result' ? '/result' : '')
+    const response = await fetch(`${this.probeClient.url('node')}/runtime/plan-jobs${suffix}`, {
+      method: action === 'submit' ? 'POST' : 'GET',
+      headers: { 'x-human-owner-token': record.token, 'Content-Type': 'application/json' },
+      body: action === 'submit' ? JSON.stringify(value) : undefined,
+      redirect: 'error', signal: AbortSignal.timeout(5000)
+    })
+    if (!response.ok) throw Error(`无法访问通用 Job（HTTP ${response.status}）`)
+    return response.json()
+  }
+
   async stop(name: BackendName, child: { instanceId: string }, reason: 'restart' | 'shutdown' = 'shutdown') {
     const record = this.records.get(name)
     if (!record || record.instanceId !== child.instanceId) throw Error('Owned instance mismatch')

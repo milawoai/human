@@ -25,6 +25,7 @@ export const defineHandlers = {
   },
   agent: {
     openPanel: { desc: '打开 Agent 测试面板' },
+    requestPlanJob: { servicesName: 'backend-lifecycle', desc: '提交或查询通用 Job' },
     run: { desc: '执行 Pi Agent 任务' },
     submitDurableJob: { desc: '提交只读恢复测试任务' },
     continueDurableJob: { desc: '继续指定的只读恢复测试任务' },

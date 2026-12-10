@@ -12,7 +12,7 @@ export interface PlanSource {
   triggerId?: string;
 }
 
-type FrozenStep = PlanStep & { recovery: 'resume' | 'replay' | 'reconcile' };
+type FrozenStep = PlanStep & { recovery: 'resume' | 'replay' | 'reconcile' | 'none' };
 type StepOutcome =
   | { state: 'succeeded'; outputs: Record<string, PlanValue> }
   | { state: 'failed'; error: { code: string; message: string } };
@@ -57,7 +57,7 @@ export class PlanStore {
       const steps = freeze(request);
       parsePlanRequest({ schemaVersion: 1, idempotencyKey: request.idempotencyKey,
         steps: steps.map(({ recovery, ...step }) => step) });
-      if (steps.some(step => !['resume', 'replay', 'reconcile'].includes(step.recovery))) {
+      if (steps.some(step => !['resume', 'replay', 'reconcile', 'none'].includes(step.recovery))) {
         throw new JobError('JOB_INVALID_INPUT', 'Frozen plan contains an invalid recovery policy');
       }
       const jobId = randomUUID();
@@ -74,6 +74,26 @@ export class PlanStore {
       return { jobId, reused: false };
     });
   }
+  read(scope: string, jobId: string) {
+    const job = this.db.prepare(`SELECT j.state,j.seq,j.reason,p.plan_json FROM motor_jobs j
+      JOIN motor_job_plans p ON p.job_id=j.job_id WHERE j.job_id=? AND j.scope_key=?`)
+      .get(jobId, scope) as { state: string; seq: number; reason: string | null; plan_json: string } | undefined;
+    if (!job) throw new JobError('JOB_NOT_FOUND', 'Plan Job is not in this scope');
+    const rows = this.db.prepare(`SELECT step_id,state,result_json,error_json FROM motor_job_plan_steps
+      WHERE job_id=? ORDER BY position`).all(jobId) as Array<{
+      step_id: string; state: string; result_json: string | null; error_json: string | null;
+    }>;
+    return {
+      jobId, state: job.state, seq: job.seq, reason: job.reason,
+      plan: JSON.parse(job.plan_json) as { schemaVersion: 1; steps: FrozenStep[] },
+      steps: rows.map(row => ({
+        stepId: row.step_id, state: row.state,
+        outputs: row.result_json === null ? undefined : JSON.parse(row.result_json) as Record<string, PlanValue>,
+        error: row.error_json === null ? undefined : JSON.parse(row.error_json) as { code: string; message: string },
+      })),
+    };
+  }
+
   beginStep(scope: string, jobId: string, seq: number, now: number) {
     return jobTransaction(this.db, () => {
       const job = this.execution(scope, jobId, seq);

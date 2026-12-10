@@ -8,6 +8,9 @@ import { JobOwner } from './job-owner';
 import { JobExecutorRegistry } from './executor-registry';
 import { JobDispatcher } from './job-dispatcher';
 import { JobService } from './job.service';
+import { PlanStore } from '../plan/plan-store';
+import { LocalPlanRunner } from '../plan/local-plan-runner';
+import { jobDatabase } from '../persistence/job-database';
 import { JobError } from '../jobs.errors';
 import { configuredJobPromptMaxChars } from '../jobs.config';
 import { JobEvents } from '../neural/job-events';
@@ -29,6 +32,7 @@ export class JobsHostService implements OnModuleInit, OnApplicationBootstrap, Be
   private owner?: JobOwner;
   private dispatcher?: JobDispatcher;
   private service?: JobService;
+  private plans?: LocalPlanRunner;
   private accepting = false;
   private owns = false;
   private failure?: JobError;
@@ -45,6 +49,8 @@ export class JobsHostService implements OnModuleInit, OnApplicationBootstrap, Be
       this.promptMaxChars = promptMaxChars;
       this.repository = new JobRepository(this.source, runtimeIdentity.instanceId, undefined, promptMaxChars);
       this.repository.initialize();
+      this.plans = new LocalPlanRunner(new PlanStore(jobDatabase(this.source), runtimeIdentity.instanceId),
+        () => this.logger.warn('Local plan Job could not settle; inspect persisted state'));
       this.owner = new JobOwner(this.source, runtimeIdentity);
       this.dispatcher = new JobDispatcher(this.repository, this.registry, {
         changed: job => this.events.changed(job), diagnostic: () => this.logger.warn('Job background operation failed; inspect persisted state'),
@@ -73,8 +79,6 @@ export class JobsHostService implements OnModuleInit, OnApplicationBootstrap, Be
   async onApplicationBootstrap(): Promise<void> {
     if (this.failure) return;
     try {
-      if (!this.resolveWorkspace) throw new JobError('JOB_NOT_READY', 'No Job workspace resolver/executor is registered');
-      this.registry.require('pi-workspace');
       if (this.agentProfiles) this.registry.require('agent-delegation');
       const recovered = this.owner!.acquire();
       this.owns = true;
@@ -115,14 +119,30 @@ export class JobsHostService implements OnModuleInit, OnApplicationBootstrap, Be
       if (!this.agentProfiles) throw new JobError('JOB_EXECUTOR_UNAVAILABLE', 'ACP Agent profiles are not configured');
       this.agentProfiles.require(input.spec.agentId);
     }
-    const workspaceId = this.resolveWorkspace!(input.spec.workspaceId, input.spec.workspace, input.spec.cwd);
+    if (!this.resolveWorkspace) throw new JobError('JOB_EXECUTOR_UNAVAILABLE', 'Job workspace executor is not registered');
+    const workspaceId = this.resolveWorkspace(input.spec.workspaceId, input.spec.workspace, input.spec.cwd);
     const spec = { ...input.spec };
     delete spec.workspace;
     return this.service!.submit(this.scopeKey, { ...input, spec: { ...spec, workspaceId } });
   }
-  get(jobId: string) { this.ready(); return this.service!.get(this.scopeKey, jobId); }
-  result(jobId: string) { this.ready(); return this.service!.result(this.scopeKey, jobId); }
-  cancel(jobId: string) { this.ready(); return this.service!.cancel(this.scopeKey, jobId); }
+  submitPlan(request: unknown) {
+    this.ready();
+    if (process.env.HUMAN_ENABLE_PLAN_JOBS !== '1') {
+      throw new JobError('JOB_EXECUTOR_UNAVAILABLE', 'Plan Job pilot is disabled');
+    }
+    return this.plans!.submit(this.scopeKey, request);
+  }
+  planStatus(jobId: string) { this.ready(); return this.plans!.status(this.scopeKey, jobId); }
+  planResult(jobId: string) { this.ready(); return this.plans!.result(this.scopeKey, jobId); }
+
+  get(jobId: string) {
+    this.ready();
+    const job = this.service!.get(this.scopeKey, jobId);
+    if (String(job.kind) === 'execution-plan') throw new JobError('JOB_NOT_FOUND', 'Job is not available through this entry');
+    return job;
+  }
+  result(jobId: string) { this.get(jobId); return this.service!.result(this.scopeKey, jobId); }
+  cancel(jobId: string) { this.get(jobId); return this.service!.cancel(this.scopeKey, jobId); }
 
   async continue(jobId: string, seq: number) {
     this.ready();
@@ -158,6 +178,7 @@ export class JobsHostService implements OnModuleInit, OnApplicationBootstrap, Be
   private async shutdown(): Promise<void> {
     this.accepting = false;
     if (!this.owns) return;
+    await this.plans?.shutdown();
     await this.dispatcher!.shutdown();
     for (const job of this.owner!.markUncertain('host shutdown before result confirmation')) {
       try { this.events.changed(job); } catch { this.logger.warn('Job shutdown notification failed'); }
