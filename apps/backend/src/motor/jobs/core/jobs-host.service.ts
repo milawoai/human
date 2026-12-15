@@ -1,3 +1,4 @@
+import { PlanTools } from '../plan/plan-tools';
 import { Injectable, Logger, OnModuleInit, OnApplicationBootstrap, BeforeApplicationShutdown } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { dirname, join } from 'node:path';
@@ -40,7 +41,7 @@ export class JobsHostService implements OnModuleInit, OnApplicationBootstrap, Be
   private scopeKey = '';
   private promptMaxChars = 0;
 
-  constructor(private readonly source: DataSource, private readonly events: JobEvents) {}
+  constructor(private readonly source: DataSource, private readonly events: JobEvents, readonly planTools: PlanTools = new PlanTools()) {}
 
   onModuleInit(): void {
     try {
@@ -50,7 +51,7 @@ export class JobsHostService implements OnModuleInit, OnApplicationBootstrap, Be
       this.repository = new JobRepository(this.source, runtimeIdentity.instanceId, undefined, promptMaxChars);
       this.repository.initialize();
       this.plans = new LocalPlanRunner(new PlanStore(jobDatabase(this.source), runtimeIdentity.instanceId),
-        () => this.logger.warn('Local plan Job could not settle; inspect persisted state'));
+        () => this.logger.warn('Local plan Job could not settle; inspect persisted state'), this.planTools);
       this.owner = new JobOwner(this.source, runtimeIdentity);
       this.dispatcher = new JobDispatcher(this.repository, this.registry, {
         changed: job => this.events.changed(job), diagnostic: () => this.logger.warn('Job background operation failed; inspect persisted state'),
@@ -125,11 +126,18 @@ export class JobsHostService implements OnModuleInit, OnApplicationBootstrap, Be
     delete spec.workspace;
     return this.service!.submit(this.scopeKey, { ...input, spec: { ...spec, workspaceId } });
   }
-  submitPlan(request: unknown) {
+  private checkPlanAccess() {
     this.ready();
     if (process.env.HUMAN_ENABLE_PLAN_JOBS !== '1') {
       throw new JobError('JOB_EXECUTOR_UNAVAILABLE', 'Plan Job pilot is disabled');
     }
+  }
+  listPlanTools() {
+    this.checkPlanAccess();
+    return this.planTools.list().map(({ toolId, version, name, inputs }) => ({ toolId, version, name, inputs }));
+  }
+  submitPlan(request: unknown) {
+    this.checkPlanAccess();
     return this.plans!.submit(this.scopeKey, request);
   }
   planStatus(jobId: string) { this.ready(); return this.plans!.status(this.scopeKey, jobId); }

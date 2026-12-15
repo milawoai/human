@@ -684,13 +684,15 @@
       "knownIssues": [],
       "maintainer": {
         "tracking": [
-          "human-95v"
+          "human-95v",
+          "human-5bz"
         ],
         "evidence": [
           "apps/backend/src/motor/jobs/plan/plan-job.controller.ts",
           "apps/body/src/renderer/src/pages/agent-panel/PlanJobPanel.vue"
         ],
         "interfaces": [
+          "http:GET /runtime/plan-jobs/tools",
           "http:POST /runtime/plan-jobs",
           "http:GET /runtime/plan-jobs/:id",
           "http:GET /runtime/plan-jobs/:id/result"
@@ -698,9 +700,9 @@
         "expansion": "按需接入更多工具，步骤恢复作为执行能力选项。"
       },
       "user": {
-        "summary": "提交一项包含两个本地步骤的任务，并用同一个任务号查状态和取结果。",
+        "summary": "统计字符并生成报告，或提交语音合成任务，按任务号查询和播放。",
         "entry": "Agent 测试 → 通用 Job",
-        "limits": "当前演示为统计文本字符数并生成报告。已完成结果可再次查询，中断中的执行不自动恢复。"
+        "limits": "语音合成需要已启用的 qwen3-mlx 插件，音频缓存可能失效。已完成结果可再次查询，中断中的执行不自动恢复。"
       }
     }
   ],

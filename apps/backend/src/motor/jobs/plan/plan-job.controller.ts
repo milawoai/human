@@ -1,3 +1,4 @@
+import { StepFailure } from './plan-tools';
 import { Body, Controller, Get, HttpCode, Param, Post, Req, UnauthorizedException } from '@nestjs/common';
 import type { Request } from 'express';
 import { RuntimeService } from '../../../runtime/runtime.service';
@@ -13,6 +14,12 @@ export class PlanJobController {
   submit(@Req() request: Request, @Body() body: unknown) {
     this.authorize(request);
     return this.respond(() => this.jobs.submitPlan(body));
+  }
+
+  @Get('tools')
+  tools(@Req() request: Request) {
+    this.authorize(request);
+    return this.respond(() => this.jobs.listPlanTools());
   }
 
   @Get(':id')
@@ -35,7 +42,7 @@ export class PlanJobController {
   private respond<T>(operation: () => T) {
     try { return { success: true, data: operation() }; }
     catch (error) {
-      if (!(error instanceof JobError)) throw error;
+      if (!(error instanceof JobError || error instanceof StepFailure)) throw error;
       return { success: false, code: error.code, msg: error.message };
     }
   }

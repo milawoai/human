@@ -1,3 +1,6 @@
+import { PlanTools, ttsSource } from '../motor/jobs/plan/plan-tools';
+import { ToolRegistry } from '../motor/motor-tool-runner/core/tool-registry';
+import { ToolExecutor } from '../motor/motor-tool-runner/core/tool-executor';
 /**
  * BrainModule — 脑系统总模块
  *
@@ -36,6 +39,14 @@ import { BrainConversationService } from './conversation/brain-conversation.serv
 @Module({
   imports: [NeuralModule, BrainLanguageCenterModule, MemoryModule, MotorToolRunnerModule, JobsModule],
   providers: [
+    {
+      provide: 'TTS_PLAN_SOURCE',
+      inject: [PlanTools, ToolRegistry, ToolExecutor],
+      useFactory(tools: PlanTools, registry: ToolRegistry, executor: ToolExecutor) {
+        const dispose = tools.include(() => ttsSource(registry, executor));
+        return { onModuleDestroy: dispose };
+      },
+    },
     PiWorkspaceWorkerService,
     AgentDelegationWorkerService,
     ConversationIndexStore,

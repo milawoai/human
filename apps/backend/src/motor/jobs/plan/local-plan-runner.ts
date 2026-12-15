@@ -1,3 +1,4 @@
+import { PlanTools, StepFailure } from './plan-tools';
 import { setImmediate as yieldExecution } from 'node:timers/promises';
 import { JobError } from '../jobs.errors';
 import type { InputBinding, PlanRequest, PlanStep, PlanValue } from './plan-contract';
@@ -5,31 +6,20 @@ import type { PlanStore } from './plan-store';
 
 type Result = Record<string, PlanValue>;
 
-const localTools = {
-  'text.count': {
-    inputs: { text: 'string' }, output: 'count', outputType: 'number',
-    run: ({ text }: Result): Result => ({ count: [...String(text)].length }),
-  },
-  'text.report': {
-    inputs: { text: 'string' }, output: 'report', outputType: 'string',
-    run: ({ text }: Result): Result => ({ report: String(text) }),
-  },
-} as const;
-
-function preflight(request: PlanRequest) {
+function preflight(request: PlanRequest, tools: PlanTools) {
   if (!('steps' in request)) throw new JobError('JOB_EXECUTOR_UNAVAILABLE', 'Plan templates are not available on this entry');
-  const outputs = new Map<string, { key: string; type: string }>();
+  const outputs = new Map<string, Record<string, string>>();
   function outputType(reference: { stepId: string; key: string }) {
     const info = outputs.get(reference.stepId);
-    if (!info || info.key !== reference.key) throw new JobError('JOB_INVALID_INPUT', 'Unknown step output');
-    return info.type;
+    if (!info || !Object.hasOwn(info, reference.key)) throw new JobError('JOB_INVALID_INPUT', 'Unknown step output');
+    return info[reference.key];
   }
 
   return request.steps.map(step => {
-    if (!Object.hasOwn(localTools, step.toolId) || step.version !== '1') {
+    const tool = tools.resolve(step.toolId, step.version);
+    if (!tool) {
       throw new JobError('JOB_EXECUTOR_UNAVAILABLE', 'The requested local tool version is unavailable');
     }
-    const tool = localTools[step.toolId as keyof typeof localTools];
     if (Object.keys(step.inputs).length !== Object.keys(tool.inputs).length) {
       throw new JobError('JOB_INVALID_INPUT', 'Unexpected local tool input fields');
     }
@@ -45,7 +35,11 @@ function preflight(request: PlanRequest) {
       }
       if (actual !== expected) throw new JobError('JOB_INVALID_INPUT', 'Local tool input has the wrong type');
     }
-    outputs.set(step.id, { key: tool.output, type: tool.outputType });
+    if (tool.validate && Object.values(step.inputs).every(binding => 'literal' in binding)) {
+      tool.validate(Object.fromEntries(Object.entries(step.inputs).map(([name, binding]) =>
+        [name, inputValue(binding, new Map())])));
+    }
+    outputs.set(step.id, tool.outputs);
     return { ...step, recovery: 'none' as const };
   });
 }
@@ -64,12 +58,13 @@ function inputValue(binding: InputBinding, outputs: Map<string, Result>): PlanVa
 export class LocalPlanRunner {
   private readonly running = new Set<Promise<void>>();
   private stopping = false;
+  private closed = false;
 
-  constructor(private readonly store: PlanStore, private readonly reportError: () => void) {}
+  constructor(private readonly store: PlanStore, private readonly reportError: () => void, readonly tools = new PlanTools()) {}
 
   submit(scope: string, request: unknown) {
     if (this.stopping) throw new JobError('JOB_NOT_READY', 'Plan runner is stopping');
-    const receipt = this.store.admit(scope, { kind: 'test' }, request, preflight, Date.now());
+    const receipt = this.store.admit(scope, { kind: 'test' }, request, input => preflight(input, this.tools), Date.now());
     const current = this.status(scope, receipt.jobId);
     if (!receipt.reused) {
       const task = this.run(scope, receipt.jobId).catch(this.reportError).finally(() => this.running.delete(task));
@@ -93,7 +88,12 @@ export class LocalPlanRunner {
 
   async shutdown() {
     this.stopping = true;
-    await Promise.all(this.running);
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([Promise.all(this.running), new Promise<void>(resolve => {
+      timer = setTimeout(resolve, 3000);
+    })]);
+    clearTimeout(timer);
+    this.closed = true;
   }
 
   private async run(scope: string, id: string) {
@@ -105,19 +105,38 @@ export class LocalPlanRunner {
       const started = this.store.beginStep(scope, id, version, Date.now());
       const { steps } = this.store.read(scope, id);
       const committed = new Map(steps.flatMap(row => row.outputs ? [[row.stepId, row.outputs] as const] : []));
-      const outcome = this.execute(step, committed);
+      const outcome = await this.execute(step, committed, id, started.executionKey);
+      if (this.closed) return;
       const result = this.store.settleStep(scope, id, started.seq, started.executionKey, outcome, Date.now());
       if (result.state !== 'running') return;
       version = result.seq;
     }
   }
 
-  private execute(step: PlanStep, committed: Map<string, Result>) {
+  private async execute(step: PlanStep, committed: Map<string, Result>, jobId: string, key: string) {
+    const controller = new AbortController();
+    let timer: NodeJS.Timeout | undefined;
     try {
-      const input = Object.fromEntries(Object.entries(step.inputs).map(([key, value]) => [key, inputValue(value, committed)]));
-      return { state: 'succeeded' as const, outputs: localTools[step.toolId as keyof typeof localTools].run(input) };
-    } catch {
-      return { state: 'failed' as const, error: { code: 'JOB_PLAN_STEP_FAILED', message: 'Local step could not produce its result' } };
+      const tool = this.tools.resolve(step.toolId, step.version);
+      if (!tool) throw new StepFailure('JOB_EXECUTOR_UNAVAILABLE', '后台工具已不可用');
+      const input = Object.fromEntries(Object.entries(step.inputs).map(([name, binding]) =>
+        [name, inputValue(binding, committed)]));
+      tool.validate?.(input);
+      if (tool.timeoutMs) timer = setTimeout(() => controller.abort(), tool.timeoutMs);
+      const outputs = await tool.run(input, jobId, key, controller.signal);
+      controller.signal.throwIfAborted();
+      if (Object.keys(outputs).length !== Object.keys(tool.outputs).length ||
+        Object.entries(tool.outputs).some(([name, type]) => typeof outputs[name] !== type ||
+          (type === 'number' && !Number.isFinite(outputs[name])))) {
+        throw new StepFailure('CONTRACT_VIOLATION', '工具返回值不符合声明');
+      }
+      return { state: 'succeeded' as const, outputs };
+    } catch (cause) {
+      const error = controller.signal.aborted ? new StepFailure('TOOL_TIMEOUT', '工具调用超时')
+        : cause instanceof StepFailure ? cause : new StepFailure('JOB_PLAN_STEP_FAILED', '后台步骤执行失败');
+      return { state: 'failed' as const, error: { code: error.code, message: error.message } };
+    } finally {
+      clearTimeout(timer);
     }
   }
 }

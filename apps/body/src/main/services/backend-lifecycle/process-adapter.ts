@@ -94,15 +94,15 @@ export class ProcessBackendPorts implements BackendPorts {
       catch (error) { signal.throwIfAborted(); return false }
     }, { now: Date.now, sleep: (ms, abort) => sleep(ms, undefined, { signal: abort }) }, signal, 120000, 500)
   }
-  async requestPlanJob(action: 'submit' | 'status' | 'result', value: unknown) {
+  async requestPlanJob(action: 'tools' | 'submit' | 'status' | 'result', value: unknown) {
     const record = this.records.get('node')
     if (!record || !isRunning(record)) throw Error('通用 Job 需要本次桌面启动托管的后端')
-    if (action !== 'submit' && (typeof value !== 'string' || !/^[a-f0-9-]{36}$/.test(value))) {
+    if (action !== 'tools' && action !== 'submit' && (typeof value !== 'string' || !/^[a-f0-9-]{36}$/.test(value))) {
       throw Error('任务编号无效')
     }
     const identity = await this.probeClient.identity('node', AbortSignal.timeout(1500))
     if (identity.instanceId !== record.instanceId) throw Error('后端实例已更换')
-    const suffix = action === 'submit' ? '' : '/' + value + (action === 'result' ? '/result' : '')
+    const suffix = action === 'tools' ? '/tools' : action === 'submit' ? '' : '/' + value + (action === 'result' ? '/result' : '')
     const response = await fetch(`${this.probeClient.url('node')}/runtime/plan-jobs${suffix}`, {
       method: action === 'submit' ? 'POST' : 'GET',
       headers: { 'x-human-owner-token': record.token, 'Content-Type': 'application/json' },
@@ -110,7 +110,17 @@ export class ProcessBackendPorts implements BackendPorts {
       redirect: 'error', signal: AbortSignal.timeout(5000)
     })
     if (!response.ok) throw Error(`无法访问通用 Job（HTTP ${response.status}）`)
-    return response.json()
+    const body = await response.json()
+    if (action === 'result' && body.success) {
+      for (const step of body.data.steps) {
+        const output = step.outputs
+        if (output?.artifactKind === 'audio' && typeof output.path === 'string' &&
+          /^\/tts-cache\/qwen3-mlx\/speech-[a-zA-Z0-9-]+\.wav$/.test(output.path)) {
+          step.playbackUrl = new URL(output.path, this.probeClient.url('node')).href
+        }
+      }
+    }
+    return body
   }
 
   async stop(name: BackendName, child: { instanceId: string }, reason: 'restart' | 'shutdown' = 'shutdown') {

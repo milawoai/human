@@ -3,6 +3,27 @@ import { inject, onMounted, ref } from 'vue'
 import type { IpcProxy } from '@renderer/plugin/ipc'
 
 const ipc = inject<IpcProxy>('ipc')!
+type Tool = { toolId: string; name: string; version: string }
+const tools = ref<Tool[]>([])
+const selected = ref<Tool>()
+const audio = ref('')
+const discoveryError = ref('')
+const loading = ref(false)
+
+async function discover() {
+  loading.value = true
+  discoveryError.value = ''
+  try {
+    const response = await ipc.agent.requestPlanJob('tools', null)
+    if (!response.success) throw new Error(response.msg || "查询失败")
+    tools.value = response.data.filter((tool: Tool) => tool.toolId.endsWith('.tts.synthesize'))
+    selected.value = tools.value.find(tool => tool.toolId === selected.value?.toolId &&
+      tool.version === selected.value?.version)
+  } catch {
+    discoveryError.value = '无法查询语音插件，请检查托管后端'
+  } finally { loading.value = false }
+}
+
 const text = ref('')
 const id = ref('')
 const error = ref('')
@@ -14,7 +35,7 @@ const labels: Record<string, string> = {
   accepted: '等待执行', pending: '未开始', running: '正在执行', succeeded: '已完成',
   failed: '执行失败', unknown: '状态未知', skipped: '已跳过', needs_reconciliation: '待核对'
 }
-const stepLabels: Record<string, string> = { count: '统计字符数', report: '生成报告' }
+const stepLabels: Record<string, string> = { speech: '合成语音', count: '统计字符数', report: '生成报告' }
 
 async function perform(action: 'submit' | 'status' | 'result') {
   if (busy.value || (action === 'submit' ? !text.value.trim() : !id.value)) return
@@ -24,7 +45,10 @@ async function perform(action: 'submit' | 'status' | 'result') {
     const request = action === 'submit' ? {
       schemaVersion: 1,
       idempotencyKey: crypto.randomUUID(),
-      steps: [
+      steps: selected.value ? [{
+        id: 'speech', toolId: selected.value.toolId, version: selected.value.version,
+        inputs: { text: { literal: text.value } }
+      }] : [
         { id: 'count', toolId: 'text.count', version: '1', inputs: { text: { literal: text.value } } },
         { id: 'report', toolId: 'text.report', version: '1', inputs: {
           text: { template: ['输入文本共有 ', { stepId: 'count', key: 'count' }, ' 个字符。'] }
@@ -37,9 +61,15 @@ async function perform(action: 'submit' | 'status' | 'result') {
     if (action === 'submit') {
       id.value = response.data.jobId
       try { localStorage.setItem(storageKey, id.value) } catch { /* The visible task ID is still usable. */ }
+      audio.value = ''
       report.value = ''
     } else if (action === 'result') {
-      report.value = response.data.steps.flatMap(step =>
+      type Step = { playbackUrl?: string; error?: { code: string; message: string }; outputs?: { report?: string } }
+      const steps: Step[] = response.data.steps
+      audio.value = steps.find(step => step.playbackUrl)?.playbackUrl ?? ''
+      const failure = steps.find(step => step.error)?.error
+      if (failure) error.value = failure.code + ' · ' + failure.message
+      report.value = steps.flatMap(step =>
         typeof step.outputs?.report === 'string' ? [step.outputs.report] : []
       ).join('\n')
     }
@@ -49,6 +79,7 @@ async function perform(action: 'submit' | 'status' | 'result') {
 }
 
 onMounted(() => {
+  void discover()
   try { id.value = localStorage.getItem(storageKey) ?? '' } catch { return }
   if (id.value) void perform('status')
 })
@@ -57,10 +88,19 @@ onMounted(() => {
 <template>
   <section class="plan-panel" aria-label="通用 Job">
     <form class="plan-panel" @submit.prevent="perform('submit')">
-      <label for="plan-text">统计文本字符数并生成报告</label>
+      <div class="plan-actions">
+        <select v-model="selected" aria-label="执行工具" :disabled="busy || loading">
+          <option :value="undefined">统计文本字符数并生成报告</option>
+          <option v-for="tool in tools" :key="tool.toolId" :value="tool">合成语音 · {{ tool.name }}</option>
+        </select>
+        <button type="button" :disabled="busy || loading" @click="discover">刷新工具</button>
+      </div>
+      <p v-if="discoveryError">{{ discoveryError }}</p>
+      <p v-else-if="!loading && !tools.length">暂无可用的语音插件，启用后请刷新工具。</p>
+      <label for="plan-text">{{ selected ? '合成文本（最多 2000 字符）' : '输入文本' }}</label>
       <textarea id="plan-text" v-model="text" maxlength="16000" rows="4" :disabled="busy" />
       <div class="plan-actions">
-        <button type="submit" :disabled="busy || !text.trim()">提交任务</button>
+        <button type="submit" :disabled="busy || loading || !text.trim() || (!!selected && text.length > 2000)">提交任务</button>
         <button type="button" :disabled="busy || !id" @click="perform('status')">查询状态</button>
         <button type="button" :disabled="busy || !id" @click="perform('result')">获取结果</button>
       </div>
@@ -74,6 +114,7 @@ onMounted(() => {
         </li>
       </ul>
     </div>
+    <audio v-if="audio" :src="audio" controls @error="error = '音频不可用，请检查后端连接或缓存'" />
     <p v-if="report">{{ report }}</p>
     <p v-if="error" class="plan-error" role="alert">{{ error }}</p>
   </section>
@@ -82,7 +123,7 @@ onMounted(() => {
 <style scoped>
 .plan-panel { display: flex; flex-direction: column; gap: var(--human-space-related); overflow: auto; }
 .plan-actions { display: flex; flex-wrap: wrap; gap: var(--human-space-related); }
-button, textarea { font: inherit; color: inherit; background: var(--human-surface); border: 1px solid var(--human-border); border-radius: var(--human-radius-control); padding: var(--human-space-control-y) var(--human-space-control-x); }
+button, textarea, select { font: inherit; color: inherit; background: var(--human-surface); border: 1px solid var(--human-border); border-radius: var(--human-radius-control); padding: var(--human-space-control-y) var(--human-space-control-x); }
 button[type="submit"] { color: var(--human-on-accent); background: var(--human-accent-strong); }
 button:disabled { opacity: .45; }
 :focus-visible { outline: 2px solid var(--human-accent); }

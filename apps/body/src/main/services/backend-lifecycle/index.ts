@@ -117,8 +117,8 @@ export async function openSettings() { WindowManager.getInstance().showMainWindo
 import { desktopJobApprovals } from '../job-workspaces/approval-dialog'
 
 
-export async function requestPlanJob(action: 'submit' | 'status' | 'result', value: unknown) {
+export async function requestPlanJob(action: 'tools' | 'submit' | 'status' | 'result', value: unknown) {
   if (!manager || quitting || applying) throw Error('暂时无法连接托管后端')
-  if (!['submit', 'status', 'result'].includes(action)) throw Error('通用 Job 操作无效')
+  if (!['tools', 'submit', 'status', 'result'].includes(action)) throw Error('通用 Job 操作无效')
   return manager.ports.requestPlanJob(action, value)
 }
