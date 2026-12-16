@@ -4,10 +4,10 @@ import { PlanUnitAdapter } from './plan-unit-adapter';
 import { schedulerLimits } from '../jobs.config';
 import { isManagedState } from '../persistence/job-queue.repository';
 import type { JobSnapshot, PlanStatus, PlanStepSnapshot, UnitCapabilities } from '../jobs.types';
-import { PlanTools } from './plan-tools';
+import { PlanTools, type PlanTool } from './plan-tools';
 import { JobError } from '../jobs.errors';
 import type { InputBinding, PlanRequest, PlanValue } from './plan-contract';
-import type { PlanStore } from './plan-store';
+import type { PlanInspection, PlanStore } from './plan-store';
 
 type Result = Record<string, PlanValue>;
 
@@ -123,11 +123,29 @@ export class LocalPlanRunner {
   }
 
   status(scope: string, id: string): PlanStatus {
-    const info = this.store.inspect(scope, id);
+    return this.buildStatus(this.store.inspect(scope, id), this.toolIndex());
+  }
+
+  statuses(scope: string, ids: readonly string[]): Map<string, PlanStatus> {
+    const inspections = this.store.inspectMany(scope, ids);
+    const result = new Map<string, PlanStatus>();
+    if (!inspections.size) return result;
+    const tools = this.toolIndex();
+    for (const [id, info] of inspections) {
+      result.set(id, this.buildStatus(info, tools));
+    }
+    return result;
+  }
+
+  private toolIndex(): Map<string, PlanTool> {
+    return new Map(this.tools.list().map(tool => [`${tool.toolId}\0${tool.version}`, tool]));
+  }
+
+  private buildStatus(info: PlanInspection, tools: Map<string, PlanTool>): PlanStatus {
     const planSteps = new Map(info.plan.steps.map(step => [step.id, step]));
     const steps: PlanStepSnapshot[] = info.steps.map(step => {
       const def = planSteps.get(step.stepId);
-      const tool = def ? this.tools.resolve(def.toolId, def.version) : undefined;
+      const tool = def ? tools.get(`${def.toolId}\0${def.version}`) : undefined;
       return {
         stepId: step.stepId,
         state: step.state,
@@ -136,12 +154,10 @@ export class LocalPlanRunner {
       };
     });
     const currentStep = info.currentStepId ? info.steps.find(step => step.stepId === info.currentStepId) : undefined;
-    const currentDef = currentStep ? planSteps.get(currentStep.stepId) : undefined;
-    const currentTool = currentDef ? this.tools.resolve(currentDef.toolId, currentDef.version) : undefined;
     const capabilities: UnitCapabilities = info.dispatchable
       ? { canWithdraw: true, canCancel: false, canContinue: false, canRetryStep: false }
       : info.state === 'running' && currentStep?.state === 'running' && !info.cancelRequested
-        ? { canWithdraw: false, canCancel: Boolean(currentTool?.capabilities?.cancellableInFlight), canContinue: false, canRetryStep: false }
+        ? { canWithdraw: false, canCancel: this.adapter.canCancelInFlight(info.jobId), canContinue: false, canRetryStep: false }
         : { canWithdraw: false, canCancel: false, canContinue: false, canRetryStep: false };
     const title = steps.map(step => step.toolName ?? step.toolId ?? step.stepId).join(' → ') || 'execution-plan';
     return {

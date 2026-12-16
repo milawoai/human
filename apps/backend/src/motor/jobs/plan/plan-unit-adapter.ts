@@ -16,6 +16,10 @@ export class PlanUnitAdapter {
 
   close() { this.closed = true; }
 
+  canCancelInFlight(jobId: string): boolean {
+    return this.cancels.has(jobId);
+  }
+
   cancel(scope: string, id: string) {
     const cancel = this.cancels.get(id);
     const seq = this.store.cancel(scope, id, this.store.read(scope, id).seq, !!cancel);

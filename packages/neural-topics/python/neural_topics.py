@@ -41,6 +41,7 @@ TOPICS = {
     "MOTOR_JOB_RESULT": "motor.job.result",
     "MOTOR_JOB_CHANGED": "motor.job.changed",
     "MOTOR_JOB_SETTLED": "motor.job.settled",
+    "MOTOR_JOB_QUEUE_CHANGED": "motor.job.queue.changed",
     # control
     "SENSORY_HEARING_ENABLE": "sensory.hearing.caption_stream.enable",
     "SENSORY_HEARING_DISABLE": "sensory.hearing.caption_stream.disable",

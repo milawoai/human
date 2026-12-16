@@ -114,6 +114,7 @@
           "topic:motor.job.cancel",
           "event:motor.job.changed",
           "event:motor.job.settled",
+          "event:motor.job.queue.changed",
           "http:GET /runtime/jobs/queue"
         ],
         "expansion": "旧任务与计划步骤统一调度，默认最多在管 50 个、并行 4 个。审批让出运行名额，保留独占资源。后端统一队列查询、取消接口与计划事件已接入，桌面队列视图待接入。"

@@ -21,14 +21,29 @@ export interface ResourceLease {
   readonly acquiredAt: number;
   readonly state: LeaseState;
 }
-export interface ResourceBusyInfo {
+export interface PublicResourceStatus {
   key: ResourceKey;
   capacity: number;
   fenced: boolean;
   interactiveWaitingCount: number;
   activeCount: number;
   drainingCount: number;
+}
+export interface ResourceBusyInfo extends PublicResourceStatus {
   holders: Array<LeaseHolder & { draining: boolean }>;
+}
+export type ResourcePoolChangeReason =
+  | 'acquired'
+  | 'draining'
+  | 'released'
+  | 'drained'
+  | 'fenced'
+  | 'fence_cleared'
+  | 'interactive_waiting'
+  | 'capacity_changed';
+export interface ResourcePoolChangeEvent extends PublicResourceStatus {
+  reason: ResourcePoolChangeReason;
+  timestamp: number;
 }
 export type Acquisition =
   | { ok: true; leases: ResourceLease[] }

@@ -26,6 +26,8 @@ import {
   type JobQueueItem,
   type JobQueueSnapshot,
   type JobSnapshot,
+  type NeuralJobQueueItem,
+  type NeuralJobQueueSnapshot,
   type PiWorkspaceSpec,
   type WorkerOutcome,
 } from '../jobs.types';
@@ -56,6 +58,7 @@ export class JobsHostService implements OnModuleInit, OnApplicationBootstrap, Be
   private closing?: Promise<void>;
   private scopeKey = '';
   private promptMaxChars = 0;
+  private unsubscribePool?: () => void;
 
   constructor(private readonly source: DataSource, private readonly events: JobEvents, readonly planTools: PlanTools = new PlanTools(),
     private readonly pool: MotorResourcePool = new MotorResourcePool()) {}
@@ -160,6 +163,9 @@ export class JobsHostService implements OnModuleInit, OnApplicationBootstrap, Be
         }
         try { this.events.changed(state); } catch { this.logger.warn('Job recovery notification failed'); }
       }
+      this.unsubscribePool = this.pool.onChanged(event => {
+        try { this.events.queueChanged?.(event); } catch { this.logger.warn('Job queue notification failed'); }
+      });
       this.accepting = true;
       this.scheduler!.start();
     } catch (error) {
@@ -206,10 +212,52 @@ export class JobsHostService implements OnModuleInit, OnApplicationBootstrap, Be
     if (!Number.isSafeInteger(recent) || recent < 0 || recent > 200) {
       throw new JobError('JOB_INVALID_INPUT', 'Invalid queue history limit');
     }
+    return {
+      jobs: this.buildQueueItems(recent),
+      resources: this.pool.snapshot(),
+      limits: this.queueLimits(),
+    };
+  }
+
+  queueForNeural(recent = 50): NeuralJobQueueSnapshot {
+    this.ready();
+    if (!Number.isSafeInteger(recent) || recent < 0 || recent > 50) {
+      throw new JobError('JOB_INVALID_INPUT', 'Invalid queue history limit');
+    }
+    const jobs: NeuralJobQueueItem[] = this.buildQueueItems(recent).map(item => ({
+      jobId: item.jobId,
+      kind: item.kind,
+      ...(item.agentId === undefined ? {} : { agentId: item.agentId }),
+      state: item.state,
+      seq: item.seq,
+      createdAt: item.createdAt,
+      enqueuedAt: item.enqueuedAt,
+      ...(item.startedAt === undefined ? {} : { startedAt: item.startedAt }),
+      ...(item.finishedAt === undefined ? {} : { finishedAt: item.finishedAt }),
+      ...(item.cancelRequestedAt === undefined ? {} : { cancelRequestedAt: item.cancelRequestedAt }),
+      ...(item.timeoutRequestedAt === undefined ? {} : { timeoutRequestedAt: item.timeoutRequestedAt }),
+      ...(item.waiting === undefined ? {} : { waiting: item.waiting }),
+      ...(item.capabilities === undefined ? {} : { capabilities: item.capabilities }),
+      ...(item.currentStepId === undefined ? {} : { currentStepId: item.currentStepId }),
+      ...(item.steps === undefined ? {} : { steps: item.steps }),
+      ...(item.source === undefined ? {} : { source: item.source }),
+      title: item.title,
+    }));
+    return {
+      jobs,
+      resources: this.pool.publicSnapshot(),
+      limits: this.queueLimits(),
+    };
+  }
+
+  private buildQueueItems(recent: number): JobQueueItem[] {
     const rows = this.queueRepo!.listByScope(this.scopeKey, recent);
-    const jobs: JobQueueItem[] = rows.map(row => {
+    const planIds = rows.filter(row => row.kind === 'execution-plan').map(row => row.jobId);
+    const planStatuses = planIds.length ? this.plans!.statuses(this.scopeKey, planIds) : new Map();
+    return rows.map(row => {
       if (row.kind === 'execution-plan') {
-        const plan = this.plans!.status(this.scopeKey, row.jobId);
+        const plan = planStatuses.get(row.jobId);
+        if (!plan) return row;
         return {
           jobId: plan.jobId,
           kind: plan.kind,
@@ -236,17 +284,16 @@ export class JobsHostService implements OnModuleInit, OnApplicationBootstrap, Be
         capabilities: legacyJobCapabilities(row.kind, row.state),
       };
     });
+  }
+
+  private queueLimits(): JobQueueSnapshot['limits'] {
     const limits = this.limits!;
     return {
-      jobs,
-      resources: this.pool.snapshot(),
-      limits: {
-        managed: limits.managed,
-        running: limits.running,
-        graceMs: limits.graceMs,
-        managedCount: this.queueRepo!.countManaged(),
-        runningCount: this.scheduler!.activeRunningUnits,
-      },
+      managed: limits.managed,
+      running: limits.running,
+      graceMs: limits.graceMs,
+      managedCount: this.queueRepo!.countManaged(),
+      runningCount: this.scheduler!.activeRunningUnits,
     };
   }
 
@@ -302,6 +349,8 @@ export class JobsHostService implements OnModuleInit, OnApplicationBootstrap, Be
         this.events.changed(snapshot);
       } catch { this.logger.warn('Job shutdown notification failed'); }
     }
+    this.unsubscribePool?.();
+    this.unsubscribePool = undefined;
     this.owner!.release();
     this.owns = false;
   }

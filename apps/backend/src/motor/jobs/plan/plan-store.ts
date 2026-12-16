@@ -1,9 +1,9 @@
-import { JobQueueRepository, admissionLimit, isManagedState, managedStates } from '../persistence/job-queue.repository';
+import { JobQueueRepository, admissionLimit, eligibleJobPredicate, isManagedState, managedStates } from '../persistence/job-queue.repository';
 import { randomUUID } from 'node:crypto';
 import type { Database } from 'better-sqlite3';
 import { decideJobAdmission } from '../core/job-admission';
 import { JobError } from '../jobs.errors';
-import type { JobFailure, JobState } from '../jobs.types';
+import type { JobFailure, JobState, WaitingSnapshot } from '../jobs.types';
 import { jobTransaction } from '../persistence/job-database';
 import { assertJobOwner } from '../persistence/job-owner-row';
 import { parseWaitingSnapshot } from '../persistence/job-row';
@@ -24,6 +24,27 @@ interface PlanAdmissionRow {
   job_id: string;
   spec_hash: string;
   hash_version: number | null;
+}
+
+export interface PlanInspection {
+  jobId: string;
+  state: JobState;
+  seq: number;
+  reason: string | null;
+  createdAt: number;
+  enqueuedAt: number;
+  startedAt?: number;
+  finishedAt?: number;
+  cancelRequestedAt?: number;
+  timeoutRequestedAt?: number;
+  waiting?: WaitingSnapshot;
+  error?: JobFailure;
+  source: PlanSource['kind'];
+  currentStepId?: string;
+  dispatchable: boolean;
+  cancelRequested: boolean;
+  plan: { schemaVersion: 1; steps: FrozenStep[] };
+  steps: Array<{ stepId: string; state: string }>;
 }
 
 const INITIAL_PLAN_BUDGET_MS = 900_000;
@@ -97,48 +118,77 @@ export class PlanStore {
     };
   }
 
-  inspect(scope: string, jobId: string) {
-    const job = this.db.prepare(`SELECT j.state,j.seq,j.reason,j.created_at,j.enqueued_at,
-      j.started_at,j.finished_at,j.cancel_requested_at,j.timeout_requested_at,
-      j.waiting_json,j.error_json,p.plan_json,p.source_json
-      FROM motor_jobs j
-      JOIN motor_job_plans p ON p.job_id=j.job_id WHERE j.job_id=? AND j.scope_key=?`)
-      .get(jobId, scope) as {
-      state: JobState; seq: number; reason: string | null;
-      created_at: number; enqueued_at: number | null; started_at: number | null;
-      finished_at: number | null; cancel_requested_at: number | null;
-      timeout_requested_at: number | null; waiting_json: string | null;
-      error_json: string | null; plan_json: string; source_json: string;
-    } | undefined;
-    if (!job) throw new JobError('JOB_NOT_FOUND', 'Plan Job is not in this scope');
-    const rows = this.db.prepare(`SELECT step_id,state FROM motor_job_plan_steps
-      WHERE job_id=? ORDER BY position`).all(jobId) as Array<{ step_id: string; state: string }>;
-    const plan = JSON.parse(job.plan_json) as { schemaVersion: 1; steps: FrozenStep[] };
-    const source = JSON.parse(job.source_json) as PlanSource;
-    const currentStepId = isManagedState(job.state)
-      ? rows.find(row => row.state !== 'succeeded')?.step_id
-      : undefined;
-    const waiting = parseWaitingSnapshot(job.waiting_json);
-    return {
-      jobId,
-      state: job.state,
-      seq: job.seq,
-      reason: job.reason,
-      createdAt: job.created_at,
-      enqueuedAt: job.enqueued_at ?? job.created_at,
-      ...(job.started_at === null ? {} : { startedAt: job.started_at }),
-      ...(job.finished_at === null ? {} : { finishedAt: job.finished_at }),
-      ...(job.cancel_requested_at === null ? {} : { cancelRequestedAt: job.cancel_requested_at }),
-      ...(job.timeout_requested_at === null ? {} : { timeoutRequestedAt: job.timeout_requested_at }),
-      ...(waiting === undefined ? {} : { waiting }),
-      ...(job.error_json === null ? {} : { error: JSON.parse(job.error_json) as JobFailure }),
-      source: source.kind,
-      ...(currentStepId === undefined ? {} : { currentStepId }),
-      dispatchable: this.queue.isDispatchable(jobId),
-      cancelRequested: job.cancel_requested_at !== null,
-      plan,
-      steps: rows.map(row => ({ stepId: row.step_id, state: row.state })),
-    };
+  inspect(scope: string, jobId: string): PlanInspection {
+    const info = this.inspectMany(scope, [jobId]).get(jobId);
+    if (!info) throw new JobError('JOB_NOT_FOUND', 'Plan Job is not in this scope');
+    return info;
+  }
+
+  inspectMany(scope: string, jobIds: readonly string[]): Map<string, PlanInspection> {
+    const result = new Map<string, PlanInspection>();
+    const uniqueIds = [...new Set(jobIds)];
+    if (!uniqueIds.length) return result;
+    for (let offset = 0; offset < uniqueIds.length; offset += 200) {
+      const batch = uniqueIds.slice(offset, offset + 200);
+      const placeholders = batch.map(() => '?').join(',');
+      const jobs = this.db.prepare(`SELECT j.job_id,j.state,j.seq,j.reason,j.created_at,j.enqueued_at,
+        j.started_at,j.finished_at,j.cancel_requested_at,j.timeout_requested_at,
+        j.waiting_json,j.error_json,p.plan_json,p.source_json,
+        CASE WHEN ${eligibleJobPredicate} THEN 1 ELSE 0 END AS dispatchable
+        FROM motor_jobs j
+        JOIN motor_job_plans p ON p.job_id=j.job_id
+        WHERE j.scope_key=? AND j.job_id IN (${placeholders})`)
+        .all(scope, ...batch) as Array<{
+        job_id: string; state: JobState; seq: number; reason: string | null;
+        created_at: number; enqueued_at: number | null; started_at: number | null;
+        finished_at: number | null; cancel_requested_at: number | null;
+        timeout_requested_at: number | null; waiting_json: string | null;
+        error_json: string | null; plan_json: string; source_json: string;
+        dispatchable: number;
+      }>;
+      if (!jobs.length) continue;
+      const foundIds = jobs.map(job => job.job_id);
+      const stepPlaceholders = foundIds.map(() => '?').join(',');
+      const stepRows = this.db.prepare(`SELECT job_id,step_id,state FROM motor_job_plan_steps
+        WHERE job_id IN (${stepPlaceholders}) ORDER BY job_id,position`)
+        .all(...foundIds) as Array<{ job_id: string; step_id: string; state: string }>;
+      const stepsByJob = new Map<string, Array<{ stepId: string; state: string }>>();
+      for (const row of stepRows) {
+        const list = stepsByJob.get(row.job_id) ?? [];
+        list.push({ stepId: row.step_id, state: row.state });
+        stepsByJob.set(row.job_id, list);
+      }
+      for (const job of jobs) {
+        const steps = stepsByJob.get(job.job_id) ?? [];
+        const plan = JSON.parse(job.plan_json) as { schemaVersion: 1; steps: FrozenStep[] };
+        const source = JSON.parse(job.source_json) as PlanSource;
+        const currentStepId = isManagedState(job.state)
+          ? steps.find(step => step.state !== 'succeeded')?.stepId
+          : undefined;
+        const waiting = parseWaitingSnapshot(job.waiting_json);
+        result.set(job.job_id, {
+          jobId: job.job_id,
+          state: job.state,
+          seq: job.seq,
+          reason: job.reason,
+          createdAt: job.created_at,
+          enqueuedAt: job.enqueued_at ?? job.created_at,
+          ...(job.started_at === null ? {} : { startedAt: job.started_at }),
+          ...(job.finished_at === null ? {} : { finishedAt: job.finished_at }),
+          ...(job.cancel_requested_at === null ? {} : { cancelRequestedAt: job.cancel_requested_at }),
+          ...(job.timeout_requested_at === null ? {} : { timeoutRequestedAt: job.timeout_requested_at }),
+          ...(waiting === undefined ? {} : { waiting }),
+          ...(job.error_json === null ? {} : { error: JSON.parse(job.error_json) as JobFailure }),
+          source: source.kind,
+          ...(currentStepId === undefined ? {} : { currentStepId }),
+          dispatchable: job.dispatchable === 1,
+          cancelRequested: job.cancel_requested_at !== null,
+          plan,
+          steps,
+        });
+      }
+    }
+    return result;
   }
 
   beginStep(scope: string, jobId: string, seq: number, now: number, identity?: { resourceKeys: string[]; externalId?: string }) {

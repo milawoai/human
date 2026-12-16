@@ -112,6 +112,32 @@ async function main() {
   pool.release(other);
   for (const lease of await multi) pool.release(lease);
   assert.deepEqual(pool.snapshot(), []);
+  assert.deepEqual(pool.publicSnapshot(), []);
+
+  const poolEvents: Array<{ key: string; reason: string; hasHolders: boolean }> = [];
+  const stopChanges = pool.onChanged(event => {
+    poolEvents.push({ key: event.key, reason: event.reason, hasHolders: 'holders' in event });
+  });
+  const [tracked] = take({ key: 'Z' });
+  const publicSnap = pool.publicSnapshot();
+  assert.equal(publicSnap.length, 1);
+  assert.equal(publicSnap[0].key, 'Z');
+  assert.equal(publicSnap[0].activeCount, 1);
+  assert.equal('holders' in publicSnap[0], false);
+  const waitZ = pool.acquireInteractive({ key: 'Z' }, fg, { timeoutMs: 500 });
+  pool.markDraining(tracked);
+  pool.release(tracked);
+  const fgLease = await waitZ;
+  pool.release(fgLease);
+  pool.installFence('fz', 'Z', 'fence-test');
+  pool.clearFence('fz');
+  stopChanges();
+  assert.ok(poolEvents.every(e => !e.hasHolders), 'pool change events must not leak holders');
+  assert.deepEqual(
+    poolEvents.filter(e => e.key === 'Z').map(e => e.reason),
+    ['acquired', 'interactive_waiting', 'draining', 'drained', 'acquired', 'released', 'fenced', 'fence_cleared'],
+  );
+
   await toolLeaseCases();
   await schedulerCases();
   console.log('Job resources smoke passed');

@@ -1,4 +1,4 @@
-import type { ResourceBusyInfo } from '../resources/resource.types';
+import type { PublicResourceStatus, ResourceBusyInfo } from '../resources/resource.types';
 
 export type JobState = 'accepted' | 'running' | 'awaiting_approval' | 'cancelling'
   | 'timing_out' | 'succeeded' | 'failed' | 'cancelled' | 'unknown' | 'interrupted';
@@ -126,6 +126,14 @@ export interface JobQueueSnapshot {
     managedCount: number;
     runningCount: number;
   };
+}
+
+export type NeuralJobQueueItem = Omit<JobQueueItem, 'error' | 'reason' | 'progress'>;
+
+export interface NeuralJobQueueSnapshot {
+  jobs: NeuralJobQueueItem[];
+  resources: PublicResourceStatus[];
+  limits: JobQueueSnapshot['limits'];
 }
 
 export interface WorkerOutcome {

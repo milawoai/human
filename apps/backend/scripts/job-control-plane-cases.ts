@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { io } from 'socket.io-client';
 import { JobsHostService } from '../src/motor/jobs/core/jobs-host.service';
+import { MotorResourcePool } from '../src/motor/resources/resource-pool.service';
 import { RuntimeService } from '../src/runtime/runtime.service';
 import { runtimeIdentity } from '../src/runtime/identity';
 import { jobHttpFixture, pollJob } from './job-http-fixture';
@@ -31,6 +32,18 @@ function assertSafeQueueItem(item: any) {
   assert.equal('fence_json' in item, false, 'queue item must not leak fence_json');
   assert.equal('executionIdentity' in item, false, 'queue item must not leak executionIdentity');
   assert.equal('awaitingApproval' in item, false, 'queue item must not leak approval path');
+}
+
+function assertNeuralWhitelistedQueue(queue: any) {
+  for (const item of queue.jobs) {
+    assertSafeQueueItem(item);
+    assert.equal('error' in item, false, 'Neural queue item must omit internal error');
+    assert.equal('reason' in item, false, 'Neural queue item must omit internal reason');
+    assert.equal('progress' in item, false, 'Neural queue item must omit internal progress');
+  }
+  for (const res of queue.resources) {
+    assert.equal('holders' in res, false, 'Neural queue resources must omit holders');
+  }
 }
 
 export async function verifyJobControlPlane(
@@ -103,11 +116,24 @@ export async function verifyJobControlPlane(
     });
     assert.equal(missingCancel.body.code, 'JOB_NOT_FOUND');
 
-    // 2. Neural motor.job.queue.get validation
+    // 2. Neural motor.job.queue.get validation & caller authorization
+    const triggerWithSource = async (source: unknown, payload: unknown = {}) => {
+      const response = await fetch(`${f.baseUrl}/neural/trigger`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ kind: 'query', topic: 'motor.job.queue.get', payload, source }),
+        signal: AbortSignal.timeout(5000),
+      });
+      return response.json() as Promise<any>;
+    };
     assert.equal((await f.trigger('motor.job.queue.get', {}, 'command')).success, false);
     assert.equal((await f.trigger('motor.job.queue.get', { scopeKey: 'spoof' }, 'query')).code, 'JOB_INVALID_INPUT');
     assert.equal((await f.trigger('motor.job.queue.get', { recent: -1 }, 'query')).code, 'JOB_INVALID_INPUT');
     assert.equal((await f.trigger('motor.job.queue.get', { recent: 51 }, 'query')).code, 'JOB_INVALID_INPUT');
+    assert.equal((await triggerWithSource({ actorId: 'py-worker', runtime: 'python', system: 'sensory' })).code, 'JOB_SCOPE_MISMATCH');
+    assert.equal((await triggerWithSource({ actorId: 'ext', runtime: 'nest', system: 'external' })).code, 'JOB_SCOPE_MISMATCH');
+    assert.equal((await triggerWithSource({ actorId: '   ', runtime: 'electron', system: 'body' })).code, 'JOB_SCOPE_MISMATCH');
+    assert.equal((await triggerWithSource({ actorId: 'body-panel', runtime: 'electron', system: 'body' })).success, true);
 
     // 3. Submit Plan A (non-cancellable in-flight) + Plan B (queued behind Plan A), check HTTP cancel & snapshots
     const planASubmit = await httpJson(`${f.baseUrl}/runtime/plan-jobs`, {
@@ -171,13 +197,16 @@ export async function verifyJobControlPlane(
     assert.equal(httpQueue.limits.runningCount, 1);
     assert.equal(httpQueue.limits.managedCount, 2);
     assert.deepEqual(neuralQueue.limits, httpQueue.limits);
-    assert.ok(httpQueue.resources.some((r: any) => r.key === 'engine:control-plane' && r.activeCount === 1));
+    const httpPoolEntry = httpQueue.resources.find((r: any) => r.key === 'engine:control-plane' && r.activeCount === 1);
+    assert.ok(httpPoolEntry && Array.isArray(httpPoolEntry.holders) && httpPoolEntry.holders.length === 1);
+    const neuralPoolEntry = neuralQueue.resources.find((r: any) => r.key === 'engine:control-plane' && r.activeCount === 1);
+    assert.ok(neuralPoolEntry);
+    assertNeuralWhitelistedQueue(neuralQueue);
 
     const httpPlanB = httpQueue.jobs.find((j: any) => j.jobId === planBId);
     const neuralPlanB = neuralQueue.jobs.find((j: any) => j.jobId === planBId);
     assert.ok(httpPlanB && neuralPlanB);
     for (const item of httpQueue.jobs) assertSafeQueueItem(item);
-    for (const item of neuralQueue.jobs) assertSafeQueueItem(item);
     assert.deepEqual(httpPlanB.waiting, planBStatus.waiting);
     assert.deepEqual(neuralPlanB.waiting, planBStatus.waiting);
     assert.deepEqual(httpPlanB.capabilities, planBStatus.capabilities);
@@ -208,6 +237,7 @@ export async function verifyJobControlPlane(
     assert.ok(events.some(e => e.topic === 'motor.job.settled' && e.payload.jobId === planBId && e.payload.state === 'cancelled'));
 
     // 4. In-flight cancellable plan job via HTTP POST /runtime/plan-jobs/:id/cancel
+    // Also verify canCancel tracks actual in-flight handle even if tool definition reloads/disappears mid-flight.
     const planCSubmit = await httpJson(`${f.baseUrl}/runtime/plan-jobs`, {
       method: 'POST',
       headers: authHeaders,
@@ -225,6 +255,11 @@ export async function verifyJobControlPlane(
     const planCRunning = (await httpJson(`${f.baseUrl}/runtime/plan-jobs/${planCId}`, { headers: authHeaders })).body.data;
     assert.equal(planCRunning.capabilities.canCancel, true);
     assert.equal(planCRunning.capabilities.canWithdraw, false);
+
+    // Unregister the tool while planC is in-flight: canCancel must stay true from the live cancel handle
+    unregisterTools();
+    const planCAfterUnload = (await httpJson(`${f.baseUrl}/runtime/plan-jobs/${planCId}`, { headers: authHeaders })).body.data;
+    assert.equal(planCAfterUnload.capabilities.canCancel, true, 'in-flight canCancel must reflect actual cancel handle');
 
     const planCCancel = await httpJson(`${f.baseUrl}/runtime/plan-jobs/${planCId}/cancel`, {
       method: 'POST', headers: authHeaders,
@@ -334,7 +369,7 @@ export async function verifyPlanTimeoutAndResourceQueue() {
     ]);
 
     try {
-      // 1. Resource-busy waiting + multi-step partial withdrawal preserving step 1 output
+      // 1. Resource-busy waiting events (seq bump + aheadCount update + no duplicates) & partial withdrawal
       const first = (await httpJson(`${f.baseUrl}/runtime/plan-jobs`, {
         method: 'POST', headers: authHeaders,
         body: JSON.stringify({
@@ -359,14 +394,35 @@ export async function verifyPlanTimeoutAndResourceQueue() {
         const status = (await httpJson(`${f.baseUrl}/runtime/plan-jobs/${multi}`, { headers: authHeaders })).body.data;
         return status.waiting?.kind === 'resource_busy' && status.waiting?.stepId === 'step2';
       });
+      const behind = (await httpJson(`${f.baseUrl}/runtime/plan-jobs`, {
+        method: 'POST', headers: authHeaders,
+        body: JSON.stringify({
+          schemaVersion: 1, idempotencyKey: 'res-behind',
+          steps: [{ id: 'wait', toolId: 'cp.res.hold', version: '1', inputs: { label: { literal: 'three' } } }],
+        }),
+      })).body.data.jobId as string;
+
+      await waitUntil(() => events.some(e => e.topic === 'motor.job.changed'
+        && e.payload.jobId === behind && e.payload.waiting?.kind === 'resource_busy' && e.payload.waiting?.aheadCount === 1));
+      const behindEventsBefore = events.filter(e => e.topic === 'motor.job.changed' && e.payload.jobId === behind).length;
+      await delay(50);
+      assert.equal(
+        events.filter(e => e.topic === 'motor.job.changed' && e.payload.jobId === behind).length,
+        behindEventsBefore,
+        'unchanged waiting reason must not emit duplicate motor.job.changed events',
+      );
+
       const multiStatus = (await httpJson(`${f.baseUrl}/runtime/plan-jobs/${multi}`, { headers: authHeaders })).body.data;
-      const multiQueue = (await f.trigger('motor.job.queue.get', {}, 'query')).data.jobs.find((j: any) => j.jobId === multi);
+      const neuralQueueRes = (await f.trigger('motor.job.queue.get', {}, 'query')).data;
+      assertNeuralWhitelistedQueue(neuralQueueRes);
+      const multiQueue = neuralQueueRes.jobs.find((j: any) => j.jobId === multi);
       assert.equal(multiStatus.currentStepId, 'step2');
       assert.equal(multiStatus.capabilities.canWithdraw, true);
       assert.deepEqual(multiQueue.waiting, multiStatus.waiting);
       assert.equal(multiQueue.waiting.resourceKey, 'engine:shared-cp');
       assert.equal(multiQueue.waiting.aheadCount, 0);
 
+      // Withdraw multi -> behind's aheadCount drops 1 -> 0 and emits motor.job.changed with bumped seq
       const withdrawn = (await httpJson(`${f.baseUrl}/runtime/plan-jobs/${multi}/cancel`, {
         method: 'POST', headers: authHeaders,
       })).body.data;
@@ -374,9 +430,34 @@ export async function verifyPlanTimeoutAndResourceQueue() {
       assert.deepEqual(withdrawn.steps.map((s: any) => s.state), ['succeeded', 'skipped']);
       const partialResult = (await httpJson(`${f.baseUrl}/runtime/plan-jobs/${multi}/result`, { headers: authHeaders })).body.data;
       assert.equal(partialResult.steps[0].outputs.count, 5);
-      releases.get(first)!();
 
-      // 2. timing_out -> unknown + timeoutRequestedAt + draining + no settled event
+      await waitUntil(() => events.some(e => e.topic === 'motor.job.changed'
+        && e.payload.jobId === behind && e.payload.waiting?.kind === 'resource_busy' && e.payload.waiting?.aheadCount === 0));
+
+      releases.get(first)!();
+      await waitUntil(() => releases.has(behind));
+      releases.get(behind)!();
+      await waitUntil(() => events.some(e => e.topic === 'motor.job.settled' && e.payload.jobId === behind && e.payload.state === 'succeeded'));
+      const behindChanged = events.filter(e => e.topic === 'motor.job.changed' && e.payload.jobId === behind);
+      assert.ok(behindChanged.length >= 4);
+      assert.ok(behindChanged.every((e, i) => !i || e.payload.seq > behindChanged[i - 1].payload.seq),
+        'waiting updates and execution transitions must have strictly increasing seq');
+
+      // 2. Interactive resource acquire/release emits motor.job.queue.changed without holders
+      const pool = f.app.get(MotorResourcePool);
+      const interactiveLease = await pool.acquireInteractive(
+        { key: 'engine:interactive-only', defaultCapacity: 1 },
+        { class: 'interactive', ownerId: 'fg-session', label: 'Foreground TTS' },
+        { timeoutMs: 500 },
+      );
+      pool.release(interactiveLease);
+      await waitUntil(() => events.some(e => e.topic === 'motor.job.queue.changed'
+        && e.payload.key === 'engine:interactive-only' && e.payload.reason === 'released'));
+      for (const qe of events.filter(e => e.topic === 'motor.job.queue.changed')) {
+        assert.equal('holders' in qe.payload, false, 'motor.job.queue.changed must not expose holders');
+      }
+
+      // 3. timing_out -> unknown + timeoutRequestedAt + draining -> drained event + no settled event
       const slow = (await httpJson(`${f.baseUrl}/runtime/plan-jobs`, {
         method: 'POST', headers: authHeaders,
         body: JSON.stringify({
@@ -393,14 +474,23 @@ export async function verifyPlanTimeoutAndResourceQueue() {
       await waitUntil(async () => (await httpJson(`${f.baseUrl}/runtime/plan-jobs/${slow}`, { headers: authHeaders })).body.data.state === 'unknown');
       const slowStatus = (await httpJson(`${f.baseUrl}/runtime/plan-jobs/${slow}`, { headers: authHeaders })).body.data;
       const queueAfter = (await httpJson(`${f.baseUrl}/runtime/jobs/queue`, { headers: authHeaders })).body.data;
+      const neuralQueueAfter = (await f.trigger('motor.job.queue.get', {}, 'query')).data;
+      assertNeuralWhitelistedQueue(neuralQueueAfter);
       const slowQueue = queueAfter.jobs.find((j: any) => j.jobId === slow);
+      const slowNeural = neuralQueueAfter.jobs.find((j: any) => j.jobId === slow);
       assert.equal(slowQueue.timeoutRequestedAt, slowStatus.timeoutRequestedAt);
       assert.equal(slowQueue.capabilities.canWithdraw, false);
-      assert.ok(queueAfter.resources.some((r: any) => r.key === 'engine:timeout-cp' && r.drainingCount === 1));
+      assert.ok(slowQueue.error && slowQueue.reason, 'HTTP owner queue retains error/reason diagnostics');
+      assert.ok(slowNeural && !('error' in slowNeural) && !('reason' in slowNeural), 'Neural queue omits error/reason diagnostics');
+      assert.ok(queueAfter.resources.some((r: any) => r.key === 'engine:timeout-cp' && r.drainingCount === 1 && r.holders.length === 1));
+      assert.ok(neuralQueueAfter.resources.some((r: any) => r.key === 'engine:timeout-cp' && r.drainingCount === 1 && !('holders' in r)));
       assert.ok(events.some(e => e.topic === 'motor.job.changed' && e.payload.jobId === slow && e.payload.state === 'unknown'));
       assert.ok(!events.some(e => e.topic === 'motor.job.settled' && e.payload.jobId === slow));
+      assert.ok(events.some(e => e.topic === 'motor.job.queue.changed' && e.payload.key === 'engine:timeout-cp' && e.payload.reason === 'draining'));
 
       releases.get(slow)!();
+      await waitUntil(() => events.some(e => e.topic === 'motor.job.queue.changed'
+        && e.payload.key === 'engine:timeout-cp' && e.payload.reason === 'drained'));
       await waitUntil(async () => {
         const res = (await httpJson(`${f.baseUrl}/runtime/jobs/queue`, { headers: authHeaders })).body.data;
         return !res.resources.some((r: any) => r.key === 'engine:timeout-cp');

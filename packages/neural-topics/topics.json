@@ -21,7 +21,8 @@
         "continue": { "kind": "command", "direction": "body/brain → nest", "description": "继续已中断的 Durable Job" },
         "result": { "kind": "query", "direction": "body/brain → nest", "description": "查询受控报告与IO证据" },
         "changed": { "kind": "event", "direction": "nest → subscribers", "description": "已提交快照与seq" },
-        "settled": { "kind": "event", "direction": "nest → subscribers", "description": "确认成功/失败/取消；不含unknown" }
+        "settled": { "kind": "event", "direction": "nest → subscribers", "description": "确认成功/失败/取消；不含unknown" },
+        "queue_changed": { "topic": "motor.job.queue.changed", "kind": "event", "direction": "nest → subscribers", "description": "共享资源占用、排空或释放变化信号（不含内部持有者标识）" }
       }
     },
     "sensory.hearing.caption_stream": {

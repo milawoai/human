@@ -1,6 +1,16 @@
 import { Injectable } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
-import type { Acquisition, LeaseHolder, LeaseState, ResourceBusyInfo, ResourceLease, ResourceRequirement } from './resource.types';
+import type {
+  Acquisition,
+  LeaseHolder,
+  LeaseState,
+  PublicResourceStatus,
+  ResourceBusyInfo,
+  ResourceLease,
+  ResourcePoolChangeEvent,
+  ResourcePoolChangeReason,
+  ResourceRequirement,
+} from './resource.types';
 
 type Claim = { key: string; units: number; capacity: number };
 type Waiter = {
@@ -24,6 +34,7 @@ export class MotorResourcePool {
   private readonly fenced = new Set<ResourceLease>();
   private readonly fences = new Map<string, Map<string, ResourceLease>>();
   private readonly listeners = new Set<(key: string) => void>();
+  private readonly changeListeners = new Set<(event: ResourcePoolChangeEvent) => void>();
   interactiveStarvationThresholdMs = 15_000;
 
   configureCapacity(key: string, capacity: number): void {
@@ -32,6 +43,7 @@ export class MotorResourcePool {
       throw new RangeError('Capacity below queued request');
     }
     this.capacities.set(key, positive(capacity));
+    this.notifyChange(key, 'capacity_changed');
     this.wake(key);
   }
 
@@ -71,6 +83,12 @@ export class MotorResourcePool {
     return [...new Set([...this.held.keys(), ...this.queues.keys()])].map(key => this.inspect(key));
   }
 
+  publicSnapshot(): PublicResourceStatus[] {
+    return this.snapshot().map(({ key, capacity, fenced, interactiveWaitingCount, activeCount, drainingCount }) => ({
+      key, capacity, fenced, interactiveWaitingCount, activeCount, drainingCount,
+    }));
+  }
+
   private fits({ key, units, capacity }: Claim): boolean {
     let free = this.capacities.get(key) ?? capacity;
     for (const lease of this.held.get(key)?.keys() ?? []) {
@@ -80,7 +98,7 @@ export class MotorResourcePool {
     return free >= units;
   }
 
-  private grant(claim: Claim, holder: LeaseHolder, draining = false): ResourceLease {
+  private grant(claim: Claim, holder: LeaseHolder, draining = false, notify = true): ResourceLease {
     const { key, units } = claim;
 
     const record: { state: LeaseState } = { state: draining ? 'draining' : 'active' };
@@ -90,6 +108,7 @@ export class MotorResourcePool {
     });
     if (!this.held.has(key)) this.held.set(key, new Map());
     this.held.get(key)!.set(lease, record);
+    if (notify) this.notifyChange(key, 'acquired');
     return lease;
   }
 
@@ -185,15 +204,17 @@ export class MotorResourcePool {
     const queue = this.queues.get(key) ?? [];
     queue.push(waiter);
     this.queues.set(key, queue);
+    this.notifyChange(key, 'interactive_waiting');
   }
 
-  private dequeue(waiter: Waiter): string | undefined {
+  private dequeue(waiter: Waiter, notify = true): string | undefined {
     for (const { key } of waiter.claims) {
       const queue = this.queues.get(key);
       const index = queue?.indexOf(waiter) ?? -1;
       if (!queue || index < 0) continue;
       queue.splice(index, 1);
       if (!queue.length) this.queues.delete(key);
+      if (notify) this.notifyChange(key, 'interactive_waiting');
       return key;
     }
   }
@@ -209,6 +230,7 @@ export class MotorResourcePool {
         this.dequeue(head);
         this.enqueue(head, blocked);
       } else {
+        this.dequeue(head, false);
         head.finish(head.claims.map(c => this.grant(c, head.holder)));
       }
     }
@@ -226,6 +248,29 @@ export class MotorResourcePool {
     return () => this.listeners.delete(listener);
   }
 
+  onChanged(listener: (event: ResourcePoolChangeEvent) => void): () => void {
+    this.changeListeners.add(listener);
+    return () => this.changeListeners.delete(listener);
+  }
+
+  private notifyChange(key: string, reason: ResourcePoolChangeReason): void {
+    if (!this.changeListeners.size) return;
+    const info = this.inspect(key);
+    const event: ResourcePoolChangeEvent = {
+      reason,
+      key: info.key,
+      capacity: info.capacity,
+      fenced: info.fenced,
+      interactiveWaitingCount: info.interactiveWaitingCount,
+      activeCount: info.activeCount,
+      drainingCount: info.drainingCount,
+      timestamp: Date.now(),
+    };
+    for (const listener of this.changeListeners) {
+      try { listener(event); } catch { /* Observers must never break resource ownership. */ }
+    }
+  }
+
   private wake(key: string): void {
     this.pump(key);
     for (const listener of this.listeners) listener(key);
@@ -237,16 +282,25 @@ export class MotorResourcePool {
 
   markDraining(lease: ResourceLease): void {
     const record = this.held.get(lease.key)?.get(lease);
-    if (record) record.state = 'draining';
+    if (record && record.state !== 'draining') {
+      record.state = 'draining';
+      this.notifyChange(lease.key, 'draining');
+    }
   }
 
   release(lease: ResourceLease): void {
+    this.releaseInternal(lease);
+  }
+
+  private releaseInternal(lease: ResourceLease, explicitReason?: ResourcePoolChangeReason): void {
     const leases = this.held.get(lease.key);
     const record = leases?.get(lease);
     if (!leases || !record) return;
+    const wasDraining = record.state === 'draining';
     record.state = 'released';
     leases.delete(lease);
     if (!leases.size) this.held.delete(lease.key);
+    this.notifyChange(lease.key, explicitReason ?? (wasDraining ? 'drained' : 'released'));
     this.wake(lease.key);
   }
 
@@ -254,9 +308,11 @@ export class MotorResourcePool {
     const group = this.fences.get(fenceId) ?? new Map<string, ResourceLease>();
     if (group.has(key)) return;
     const capacity = this.capacities.get(key) ?? 1;
-    group.set(key, this.grant({ key, units: capacity, capacity }, { class: 'background', ownerId: fenceId, label }, true));
-    this.fenced.add(group.get(key)!);
+    const lease = this.grant({ key, units: capacity, capacity }, { class: 'background', ownerId: fenceId, label }, true, false);
+    group.set(key, lease);
+    this.fenced.add(lease);
     this.fences.set(fenceId, group);
+    this.notifyChange(key, 'fenced');
   }
 
   clearFence(fenceId: string): void {
@@ -264,7 +320,7 @@ export class MotorResourcePool {
     this.fences.delete(fenceId);
     for (const lease of group?.values() ?? []) {
       this.fenced.delete(lease);
-      this.release(lease);
+      this.releaseInternal(lease, 'fence_cleared');
     }
   }
 }

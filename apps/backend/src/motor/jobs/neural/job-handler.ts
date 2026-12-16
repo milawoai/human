@@ -9,6 +9,17 @@ import type { JobSnapshot } from '../jobs.types';
 import { JOB_ACTOR } from './job-events';
 
 const queryTopics = [TOPIC.MOTOR_JOB_GET, TOPIC.MOTOR_JOB_QUEUE_GET, TOPIC.MOTOR_JOB_RESULT] as const;
+const TRUSTED_QUEUE_RUNTIMES = new Set(['nest', 'electron']);
+const TRUSTED_QUEUE_SYSTEMS = new Set(['neural', 'brain', 'body', 'motor']);
+
+function assertQueueCaller(source: BusMessage['source'] | undefined): void {
+  if (!source || typeof source !== 'object'
+    || typeof source.actorId !== 'string' || !source.actorId.trim()
+    || !TRUSTED_QUEUE_RUNTIMES.has(source.runtime)
+    || !TRUSTED_QUEUE_SYSTEMS.has(source.system)) {
+    throw new JobError('JOB_SCOPE_MISMATCH', 'Untrusted queue query caller');
+  }
+}
 const topics = [
   TOPIC.MOTOR_JOB_SUBMIT,
   TOPIC.MOTOR_JOB_GET,
@@ -59,6 +70,7 @@ export class JobHandler implements OnModuleInit {
           state: result.job.state, seq: result.job.seq, reused: result.reused } };
       }
       if (message.topic === TOPIC.MOTOR_JOB_QUEUE_GET) {
+        assertQueueCaller(message.source);
         const raw = message.payload;
         if (raw !== undefined) {
           if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Object.keys(raw).some(key => key !== 'recent')) {
@@ -70,7 +82,7 @@ export class JobHandler implements OnModuleInit {
           }
         }
         const recent = (raw as { recent?: number } | undefined)?.recent ?? 50;
-        return { success: true, data: this.host.queue(recent) };
+        return { success: true, data: this.host.queueForNeural(recent) };
       }
       const payload = message.payload as { jobId?: unknown; seq?: number };
       const continuing = message.topic === TOPIC.MOTOR_JOB_CONTINUE;

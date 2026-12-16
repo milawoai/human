@@ -41,7 +41,7 @@ interface QueueRow {
 // Pending alone is insufficient: a predecessor may still be running.
 const currentStep = `SELECT s.step_id FROM motor_job_plan_steps s WHERE s.job_id=j.job_id
   AND s.state <> 'succeeded' ORDER BY s.position LIMIT 1`;
-const eligible = `j.execution_fenced=0 AND j.cancel_requested_at IS NULL AND j.fence_json IS NULL AND (
+export const eligibleJobPredicate = `j.execution_fenced=0 AND j.cancel_requested_at IS NULL AND j.fence_json IS NULL AND (
   (j.kind <> 'execution-plan' AND j.state='accepted' AND (j.started_at IS NULL OR j.kind='pi-workspace-durable')) OR
   (j.kind='execution-plan' AND j.state IN ('accepted','running')
     AND EXISTS (SELECT 1 FROM motor_job_plan_steps p WHERE p.job_id=j.job_id
@@ -50,6 +50,7 @@ const eligible = `j.execution_fenced=0 AND j.cancel_requested_at IS NULL AND j.f
       AND (p.state NOT IN ('pending','succeeded') OR
         (p.state='pending' AND (p.attempt<>0 OR p.execution_key IS NOT NULL OR p.execution_identity_json IS NOT NULL)))))
 )`;
+const eligible = eligibleJobPredicate;
 
 export class JobQueueRepository {
   constructor(private readonly db: Database) {}
@@ -73,19 +74,29 @@ export class JobQueueRepository {
   }
 
   wait(owner: string, item: { jobId: string; seq: number; stepId: string | null },
-    kind: 'global_capacity' | 'resource_busy', busy?: ResourceBusyInfo, aheadCount?: number) {
+    kind: 'global_capacity' | 'resource_busy', busy?: ResourceBusyInfo, aheadCount?: number):
+    { since: number; changed: boolean; seq: number } | undefined {
     return jobTransaction(this.db, () => {
       assertJobOwner(this.db, owner);
       const row = this.db.prepare(`SELECT waiting_json FROM motor_jobs j WHERE job_id=? AND seq=?
         AND owner_instance_id=? AND ${eligible}`).get(item.jobId, item.seq, owner) as { waiting_json: string | null } | undefined;
       if (!row) return;
-      const previous = JSON.parse(row.waiting_json ?? 'null');
-      const since: number = previous?.kind === kind && previous.resourceKey === busy?.key ? previous.since : Date.now();
+      const previous = JSON.parse(row.waiting_json ?? 'null') as WaitingSnapshot | null;
+      const stepId = item.stepId ?? undefined;
+      const since: number = previous?.kind === kind
+        && previous.resourceKey === busy?.key
+        && previous.stepId === stepId
+        ? previous.since
+        : Date.now();
       const blockerSummary = busy && (busy.fenced ? 'fenced' : busy.drainingCount ? 'draining'
         : busy.interactiveWaitingCount ? 'interactive' : 'occupied');
-      const waiting = JSON.stringify({ kind, since, resourceKey: busy?.key, stepId: item.stepId ?? undefined, aheadCount, blockerSummary });
-      if (waiting !== row.waiting_json) this.db.prepare('UPDATE motor_jobs SET waiting_json=? WHERE job_id=?').run(waiting, item.jobId);
-      return since;
+      const waiting = JSON.stringify({ kind, since, resourceKey: busy?.key, stepId, aheadCount, blockerSummary });
+      if (waiting === row.waiting_json) return { since, changed: false, seq: item.seq };
+      const nextSeq = item.seq + 1;
+      const updated = this.db.prepare('UPDATE motor_jobs SET waiting_json=?,seq=? WHERE job_id=? AND seq=? AND owner_instance_id=?')
+        .run(waiting, nextSeq, item.jobId, item.seq, owner);
+      if (updated.changes !== 1) return;
+      return { since, changed: true, seq: nextSeq };
     });
   }
 

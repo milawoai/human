@@ -14,11 +14,12 @@ import {
 } from '../core/tool-descriptor';
 import { generateSessionId } from '../core/tool-context';
 
-export const MAX_INTERACTIVE_WAIT_TIMEOUT_MS = 4000;
+export const DEFAULT_INTERACTIVE_WAIT_TIMEOUT_MS = 4000;
+export const MAX_INTERACTIVE_WAIT_TIMEOUT_MS = 60_000;
 
-/** Clamp external interactive wait requests to the 4s starvation-free ceiling. */
+/** Default interactive waits to 4s while clamping explicit caller overrides to 60s. */
 export function clampInteractiveWaitTimeoutMs(value: unknown): number {
-  if (typeof value !== 'number' || Number.isNaN(value)) return MAX_INTERACTIVE_WAIT_TIMEOUT_MS;
+  if (typeof value !== 'number' || Number.isNaN(value)) return DEFAULT_INTERACTIVE_WAIT_TIMEOUT_MS;
   if (value <= 0) return 0;
   if (value >= MAX_INTERACTIVE_WAIT_TIMEOUT_MS) return MAX_INTERACTIVE_WAIT_TIMEOUT_MS;
   return Math.trunc(value);

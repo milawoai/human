@@ -36,7 +36,9 @@ export class JobSchedulerService {
 
   start() {
     if (this.unsubscribe) return;
-    this.unsubscribe = this.pool.onReleased(() => this.schedule());
+    this.unsubscribe = this.pool.onChanged(event => {
+      if (event.reason !== 'acquired') this.schedule();
+    });
     this.scan();
   }
 
@@ -61,7 +63,8 @@ export class JobSchedulerService {
       if (this.stop.signal.aborted) break;
       try {
         if (this.running >= this.limit) {
-          this.queue.wait(this.owner, item, 'global_capacity');
+          const waited = this.queue.wait(this.owner, item, 'global_capacity');
+          if (waited?.changed) this.changed({ ...item, seq: waited.seq });
           continue;
         }
         let unit: RunnableUnit;
@@ -79,10 +82,11 @@ export class JobSchedulerService {
         if (!grant.ok) {
           const busy = grant.blockedBy;
           const ahead = counts.get(busy.key) ?? 0;
-          const since = this.queue.wait(this.owner, item, 'resource_busy', busy, ahead);
-          if (since !== undefined) {
+          const waited = this.queue.wait(this.owner, item, 'resource_busy', busy, ahead);
+          if (waited) {
             counts.set(busy.key, ahead + 1);
-            blocked.push({ blockedBy: busy, since });
+            blocked.push({ blockedBy: busy, since: waited.since });
+            if (waited.changed) this.changed({ ...item, seq: waited.seq });
           }
           continue;
         }
