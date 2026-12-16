@@ -45,8 +45,10 @@ export class PlanUnitAdapter {
     let grace: NodeJS.Timeout | undefined;
     let timedOut = false;
     let lost = false;
+    let settling = false;
     const abort = () => { if (cancellable) controller.abort(); };
     const drain = () => {
+      if (settling) return;
       clearTimeout(timer);
       ctx.markDraining();
       grace = setTimeout(() => {
@@ -98,23 +100,27 @@ export class PlanUnitAdapter {
         const error = cause instanceof StepFailure ? cause : new StepFailure('JOB_PLAN_STEP_FAILED', '后台步骤执行失败');
         return { state: 'failed' as const, error: { code: error.code, message: error.message } };
       } finally {
+        settling = true;
         clearTimeout(timer);
         clearTimeout(grace);
-        this.cancels.delete(id);
         ctx.shutdown.removeEventListener('abort', abort);
       }
     };
-    const result = await execute();
-    if (this.closed) return;
-    if (lost) {
-      if (resourceKeys.length) this.store.queue.clearFence(this.store.ownerInstanceId, id, key);
-      return;
+    try {
+      const result = await execute();
+      if (this.closed) return;
+      if (lost) {
+        if (resourceKeys.length) this.store.queue.clearFence(this.store.ownerInstanceId, id, key);
+        return;
+      }
+      if (timedOut && result.state === 'succeeded') {
+        console.info('[jobs] discarded late output', { id, stepId, fields: Object.keys(tool.outputs) });
+      }
+      this.store.settleStep(scope, id, seq, key, timedOut
+        ? { state: 'failed', error: { code: 'TOOL_TIMEOUT', message: '工具调用超时' } } : result, Date.now());
+      this.changed(scope, id);
+    } finally {
+      this.cancels.delete(id);
     }
-    if (timedOut && result.state === 'succeeded') {
-      console.info('[jobs] discarded late output', { id, stepId, fields: Object.keys(tool.outputs) });
-    }
-    this.store.settleStep(scope, id, seq, key, timedOut
-      ? { state: 'failed', error: { code: 'TOOL_TIMEOUT', message: '工具调用超时' } } : result, Date.now());
-    this.changed(scope, id);
   }
 }

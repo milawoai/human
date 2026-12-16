@@ -30,6 +30,10 @@ export class JobSchedulerService {
     private readonly prepare: (item: Candidate) => RunnableUnit,
     private readonly diagnostic: () => void, private readonly changed: (item: Candidate) => void) {}
 
+  get activeRunningUnits(): number {
+    return this.running;
+  }
+
   start() {
     if (this.unsubscribe) return;
     this.unsubscribe = this.pool.onReleased(() => this.schedule());

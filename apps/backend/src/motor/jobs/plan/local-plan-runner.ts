@@ -3,6 +3,7 @@ import { JobSchedulerService, type Candidate, type RunnableUnit } from '../sched
 import { PlanUnitAdapter } from './plan-unit-adapter';
 import { schedulerLimits } from '../jobs.config';
 import { isManagedState } from '../persistence/job-queue.repository';
+import type { JobSnapshot, PlanStatus, PlanStepSnapshot, UnitCapabilities } from '../jobs.types';
 import { PlanTools } from './plan-tools';
 import { JobError } from '../jobs.errors';
 import type { InputBinding, PlanRequest, PlanValue } from './plan-contract';
@@ -63,6 +64,7 @@ export class LocalPlanRunner {
   private stopping = false;
   readonly scheduler: JobSchedulerService;
   private readonly adapter: PlanUnitAdapter;
+  private readonly changed: (scope: string, jobId: string) => void;
 
   constructor(private readonly store: PlanStore, reportError: () => void, readonly tools = new PlanTools(),
     pool = new MotorResourcePool(), options: {
@@ -71,12 +73,12 @@ export class LocalPlanRunner {
       limits?: ReturnType<typeof schedulerLimits>;
     } = {}) {
     const limits = options.limits ?? schedulerLimits();
-    const changed = (scope: string, id: string) => {
+    this.changed = (scope: string, id: string) => {
       try { options.changed?.(scope, id); } catch { reportError(); }
     };
-    this.adapter = new PlanUnitAdapter(store, pool, limits.graceMs, changed, reportError);
+    this.adapter = new PlanUnitAdapter(store, pool, limits.graceMs, this.changed, reportError);
     this.scheduler = options.scheduler ?? new JobSchedulerService(store.queue, store.ownerInstanceId, pool,
-      limits.running, item => this.unit(item), reportError, item => changed(item.scopeKey, item.jobId));
+      limits.running, item => this.unit(item), reportError, item => this.changed(item.scopeKey, item.jobId));
     if (!options.scheduler) this.scheduler.start();
   }
 
@@ -94,7 +96,10 @@ export class LocalPlanRunner {
     if (this.stopping) throw new JobError('JOB_NOT_READY', 'Plan runner is stopping');
     const receipt = this.store.admit(scope, { kind: 'test' }, request, input => preflight(input, this.tools), Date.now());
     const current = this.status(scope, receipt.jobId);
-    if (!receipt.reused) this.scheduler.schedule();
+    if (!receipt.reused) {
+      this.changed(scope, receipt.jobId);
+      this.scheduler.schedule();
+    }
     return { ...receipt, state: current.state, seq: current.seq };
   }
 
@@ -117,9 +122,53 @@ export class LocalPlanRunner {
     return { tool, input: inputs };
   }
 
-  status(scope: string, id: string) {
-    const { plan: _plan, steps, ...job } = this.store.read(scope, id);
-    return { ...job, steps: steps.map(({ stepId, state }) => ({ stepId, state })) };
+  status(scope: string, id: string): PlanStatus {
+    const info = this.store.inspect(scope, id);
+    const planSteps = new Map(info.plan.steps.map(step => [step.id, step]));
+    const steps: PlanStepSnapshot[] = info.steps.map(step => {
+      const def = planSteps.get(step.stepId);
+      const tool = def ? this.tools.resolve(def.toolId, def.version) : undefined;
+      return {
+        stepId: step.stepId,
+        state: step.state,
+        ...(def ? { toolId: def.toolId } : {}),
+        ...(tool ? { toolName: tool.name } : {}),
+      };
+    });
+    const currentStep = info.currentStepId ? info.steps.find(step => step.stepId === info.currentStepId) : undefined;
+    const currentDef = currentStep ? planSteps.get(currentStep.stepId) : undefined;
+    const currentTool = currentDef ? this.tools.resolve(currentDef.toolId, currentDef.version) : undefined;
+    const capabilities: UnitCapabilities = info.dispatchable
+      ? { canWithdraw: true, canCancel: false, canContinue: false, canRetryStep: false }
+      : info.state === 'running' && currentStep?.state === 'running' && !info.cancelRequested
+        ? { canWithdraw: false, canCancel: Boolean(currentTool?.capabilities?.cancellableInFlight), canContinue: false, canRetryStep: false }
+        : { canWithdraw: false, canCancel: false, canContinue: false, canRetryStep: false };
+    const title = steps.map(step => step.toolName ?? step.toolId ?? step.stepId).join(' → ') || 'execution-plan';
+    return {
+      jobId: info.jobId,
+      kind: 'execution-plan',
+      state: info.state,
+      seq: info.seq,
+      createdAt: info.createdAt,
+      enqueuedAt: info.enqueuedAt,
+      ...(info.startedAt === undefined ? {} : { startedAt: info.startedAt }),
+      ...(info.finishedAt === undefined ? {} : { finishedAt: info.finishedAt }),
+      ...(info.cancelRequestedAt === undefined ? {} : { cancelRequestedAt: info.cancelRequestedAt }),
+      ...(info.timeoutRequestedAt === undefined ? {} : { timeoutRequestedAt: info.timeoutRequestedAt }),
+      reason: info.reason,
+      ...(info.error === undefined ? {} : { error: info.error }),
+      ...(info.waiting === undefined ? {} : { waiting: info.waiting }),
+      capabilities,
+      ...(info.currentStepId === undefined ? {} : { currentStepId: info.currentStepId }),
+      steps,
+      source: info.source,
+      title,
+    };
+  }
+
+  eventSnapshot(scope: string, id: string): JobSnapshot {
+    const { reason, ...rest } = this.status(scope, id);
+    return reason === null ? rest : { ...rest, reason };
   }
 
   result(scope: string, id: string) {

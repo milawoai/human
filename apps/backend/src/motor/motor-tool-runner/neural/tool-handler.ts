@@ -14,6 +14,16 @@ import {
 } from '../core/tool-descriptor';
 import { generateSessionId } from '../core/tool-context';
 
+export const MAX_INTERACTIVE_WAIT_TIMEOUT_MS = 4000;
+
+/** Clamp external interactive wait requests to the 4s starvation-free ceiling. */
+export function clampInteractiveWaitTimeoutMs(value: unknown): number {
+  if (typeof value !== 'number' || Number.isNaN(value)) return MAX_INTERACTIVE_WAIT_TIMEOUT_MS;
+  if (value <= 0) return 0;
+  if (value >= MAX_INTERACTIVE_WAIT_TIMEOUT_MS) return MAX_INTERACTIVE_WAIT_TIMEOUT_MS;
+  return Math.trunc(value);
+}
+
 @Injectable()
 export class ToolHandler {
   private readonly logger = new Logger(ToolHandler.name);
@@ -34,8 +44,19 @@ export class ToolHandler {
     signal?: AbortSignal;
     interactiveWaitTimeoutMs?: number;
   }): Promise<ToolResult> {
-    const { tool, capability, parameters = {}, signal } = payload;
-    const sessionId = payload.sessionId || generateSessionId();
+    const safePayload = payload && typeof payload === 'object' && !Array.isArray(payload)
+      ? payload
+      : { capability: '' };
+    const tool = typeof safePayload.tool === 'string' && safePayload.tool ? safePayload.tool : undefined;
+    const capability = typeof safePayload.capability === 'string' ? safePayload.capability : '';
+    const parameters = safePayload.parameters && typeof safePayload.parameters === 'object' && !Array.isArray(safePayload.parameters)
+      ? safePayload.parameters
+      : {};
+    const sessionId = typeof safePayload.sessionId === 'string' && safePayload.sessionId
+      ? safePayload.sessionId
+      : generateSessionId();
+    const signal = safePayload.signal instanceof AbortSignal ? safePayload.signal : undefined;
+    const interactiveWaitTimeoutMs = clampInteractiveWaitTimeoutMs(safePayload.interactiveWaitTimeoutMs);
 
     this.logger.log(`收到执行请求: ${tool || '*'}.${capability}, session: ${sessionId}`);
 
@@ -43,14 +64,16 @@ export class ToolHandler {
     if (tool) {
       return this.executor.execute(tool, capability, parameters, {
         sessionId,
-        signal, interactiveWaitTimeoutMs: payload.interactiveWaitTimeoutMs,
+        signal,
+        interactiveWaitTimeoutMs,
       });
     }
 
     // 否则通过能力名称查找工具并执行
     return this.executor.executeByCapability(capability, parameters, {
       sessionId,
-      signal, interactiveWaitTimeoutMs: payload.interactiveWaitTimeoutMs,
+      signal,
+      interactiveWaitTimeoutMs,
     });
   }
 

@@ -4,6 +4,7 @@ import { io } from 'socket.io-client';
 import { jobHttpFixture, pollJob } from './job-http-fixture';
 import { JobsHostService } from '../src/motor/jobs/core/jobs-host.service';
 import { verifyJobApproval } from './job-approval-cases';
+import { verifyJobControlPlane, verifyPlanTimeoutAndResourceQueue } from './job-control-plane-cases';
 
 async function main() {
   process.env.HUMAN_JOB_MAX_GLOBAL_RUNNING_UNITS = '1';
@@ -93,6 +94,7 @@ async function main() {
     const p95 = (values: number[]) => values.sort((a, b) => a - b)[94];
     assert.ok(p95(submitTimes) <= 200); assert.ok(p95(getTimes) <= 200);
     console.log(`Job HTTP latency: PASS newSubmitP95=${p95(submitTimes).toFixed(1)}ms; getP95=${p95(getTimes).toFixed(1)}ms; n=100`);
+    await verifyJobControlPlane(f, events);
     await verifyJobApproval(f);
     const beforeUnsettled = f.requests();
     const unsettled = await submit('shutdown', 'UNCOOPERATIVE_WAIT');
@@ -110,5 +112,6 @@ async function main() {
     assert.ok(!events.some(e => e.topic === 'motor.job.settled' && e.payload.jobId === unsettled.data.jobId));
     console.log('Job shutdown: PASS bounded wait, unknown, closed admission and late-callback fencing');
   } finally { socket.disconnect(); await f.close(); }
+  await verifyPlanTimeoutAndResourceQueue();
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

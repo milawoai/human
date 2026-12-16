@@ -35,6 +35,7 @@ export const NS = {
 export const TOPIC = {
   MOTOR_JOB_SUBMIT: 'motor.job.submit',
   MOTOR_JOB_GET: 'motor.job.get',
+  MOTOR_JOB_QUEUE_GET: 'motor.job.queue.get',
   MOTOR_JOB_CANCEL: 'motor.job.cancel',
   MOTOR_JOB_CONTINUE: 'motor.job.continue',
   MOTOR_JOB_RESULT: 'motor.job.result',
@@ -132,6 +133,12 @@ export const SUB = {
 // ──────────────────────────────────────────────
 
 export const ACTOR = {
+  MOTOR_JOBS: {
+    actorId: 'motor-jobs',
+    runtime: 'nest' as const,
+    system: 'motor' as const,
+    module: 'jobs',
+  },
   SENSORY_HEARING: {
     actorId: 'sensory-hearing',
     runtime: 'python' as const,
@@ -187,6 +194,15 @@ export const ACTOR = {
 // ──────────────────────────────────────────────
 
 export const CAP = {
+  MOTOR_JOB_QUEUE_GET: {
+    id: 'motor.job.queue.get',
+    actor: ACTOR.MOTOR_JOBS,
+    topic: TOPIC.MOTOR_JOB_QUEUE_GET,
+    kinds: ['query'] as const,
+    mode: 'once' as const,
+    enabled: true,
+    online: true,
+  },
   SENSORY_HEARING_STREAM: {
     id: 'sensory.hearing.caption_stream',
     actor: ACTOR.SENSORY_HEARING,

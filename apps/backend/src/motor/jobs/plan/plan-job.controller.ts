@@ -1,9 +1,8 @@
-import { StepFailure } from './plan-tools';
-import { Body, Controller, Get, HttpCode, Param, Post, Req, UnauthorizedException } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Param, Post, Req } from '@nestjs/common';
 import type { Request } from 'express';
 import { RuntimeService } from '../../../runtime/runtime.service';
+import { authorizeOwnerRequest, respondJobOperation } from '../core/http-owner';
 import { JobsHostService } from '../core/jobs-host.service';
-import { JobError } from '../jobs.errors';
 
 @Controller('runtime/plan-jobs')
 export class PlanJobController {
@@ -12,38 +11,32 @@ export class PlanJobController {
   @Post()
   @HttpCode(202)
   submit(@Req() request: Request, @Body() body: unknown) {
-    this.authorize(request);
-    return this.respond(() => this.jobs.submitPlan(body));
+    authorizeOwnerRequest(request, this.runtime);
+    return respondJobOperation(() => this.jobs.submitPlan(body));
   }
 
   @Get('tools')
   tools(@Req() request: Request) {
-    this.authorize(request);
-    return this.respond(() => this.jobs.listPlanTools());
+    authorizeOwnerRequest(request, this.runtime);
+    return respondJobOperation(() => this.jobs.listPlanTools());
   }
 
   @Get(':id')
   status(@Req() request: Request, @Param('id') id: string) {
-    this.authorize(request);
-    return this.respond(() => this.jobs.planStatus(id));
+    authorizeOwnerRequest(request, this.runtime);
+    return respondJobOperation(() => this.jobs.planStatus(id));
   }
 
   @Get(':id/result')
   result(@Req() request: Request, @Param('id') id: string) {
-    this.authorize(request);
-    return this.respond(() => this.jobs.planResult(id));
+    authorizeOwnerRequest(request, this.runtime);
+    return respondJobOperation(() => this.jobs.planResult(id));
   }
 
-  private authorize(request: Request) {
-    if (request.headers.origin || !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(request.socket.remoteAddress ?? '')
-      || !this.runtime.authorize(request.headers['x-human-owner-token'])) throw new UnauthorizedException();
-  }
-
-  private respond<T>(operation: () => T) {
-    try { return { success: true, data: operation() }; }
-    catch (error) {
-      if (!(error instanceof JobError || error instanceof StepFailure)) throw error;
-      return { success: false, code: error.code, msg: error.message };
-    }
+  @Post(':id/cancel')
+  @HttpCode(200)
+  cancel(@Req() request: Request, @Param('id') id: string) {
+    authorizeOwnerRequest(request, this.runtime);
+    return respondJobOperation(() => this.jobs.cancelPlan(id));
   }
 }

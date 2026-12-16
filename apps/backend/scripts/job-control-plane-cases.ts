@@ -1,0 +1,421 @@
+import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
+import { io } from 'socket.io-client';
+import { JobsHostService } from '../src/motor/jobs/core/jobs-host.service';
+import { RuntimeService } from '../src/runtime/runtime.service';
+import { runtimeIdentity } from '../src/runtime/identity';
+import { jobHttpFixture, pollJob } from './job-http-fixture';
+
+type JobEvent = { topic: string; payload: any };
+
+async function httpJson(url: string, init: RequestInit = {}) {
+  const response = await fetch(url, { ...init, signal: AbortSignal.timeout(5000) });
+  return { status: response.status, body: response.status === 401 ? undefined : await response.json() };
+}
+
+async function waitUntil(check: () => Promise<boolean> | boolean, timeoutMs = 4000) {
+  const end = Date.now() + timeoutMs;
+  while (Date.now() < end) {
+    if (await check()) return;
+    await delay(15);
+  }
+  assert.fail('Condition timed out');
+}
+
+function assertSafeQueueItem(item: any) {
+  assert.equal('spec' in item, false, 'queue item must not leak spec');
+  assert.equal('prompt' in item, false, 'queue item must not leak prompt');
+  assert.equal('outputs' in item, false, 'queue item must not leak outputs');
+  assert.equal('report' in item, false, 'queue item must not leak report');
+  assert.equal('fence_json' in item, false, 'queue item must not leak fence_json');
+  assert.equal('executionIdentity' in item, false, 'queue item must not leak executionIdentity');
+  assert.equal('awaitingApproval' in item, false, 'queue item must not leak approval path');
+}
+
+export async function verifyJobControlPlane(
+  f: Awaited<ReturnType<typeof jobHttpFixture>>,
+  events: JobEvent[],
+) {
+  const ownerToken = randomBytes(32).toString('hex');
+  f.app.get(RuntimeService).configure({ ownerToken, expectedServiceInstanceId: runtimeIdentity.instanceId });
+  const authHeaders = { 'x-human-owner-token': ownerToken, 'content-type': 'application/json' };
+  const host = f.app.get(JobsHostService);
+
+  const releases = new Map<string, () => void>();
+  const signals = new Map<string, AbortSignal>();
+  const unregisterTools = host.planTools.include(() => [
+    {
+      toolId: 'cp.fixed',
+      version: '1',
+      name: '控制面固定资源工具',
+      inputs: { label: 'string' },
+      outputs: { ok: 'string' },
+      resources: [{ key: 'engine:control-plane', defaultCapacity: 1 }],
+      capabilities: { cancellableInFlight: false },
+      async run({ label }, jobId, _key, signal) {
+        signals.set(jobId, signal);
+        await new Promise<void>(resolve => {
+          releases.set(jobId, resolve);
+          signal.addEventListener('abort', () => resolve(), { once: true });
+        });
+        return { ok: String(label) };
+      },
+    },
+    {
+      toolId: 'cp.cancellable',
+      version: '1',
+      name: '控制面可中止工具',
+      inputs: { label: 'string' },
+      outputs: { ok: 'string' },
+      resources: [{ key: 'engine:control-plane', defaultCapacity: 1 }],
+      capabilities: { cancellableInFlight: true },
+      async run({ label }, jobId, _key, signal) {
+        signals.set(jobId, signal);
+        await new Promise<void>(resolve => {
+          releases.set(jobId, resolve);
+          signal.addEventListener('abort', () => resolve(), { once: true });
+        });
+        return { ok: String(label) };
+      },
+    },
+  ]);
+
+  try {
+    // 1. HTTP owner-token & CORS guards
+    assert.equal((await httpJson(`${f.baseUrl}/runtime/jobs/queue`)).status, 401);
+    assert.equal((await httpJson(`${f.baseUrl}/runtime/jobs/queue`, {
+      headers: { 'x-human-owner-token': 'wrong' },
+    })).status, 401);
+    assert.equal((await httpJson(`${f.baseUrl}/runtime/jobs/queue`, {
+      headers: { ...authHeaders, origin: 'http://evil.example' },
+    })).status, 401);
+    assert.equal((await httpJson(`${f.baseUrl}/runtime/plan-jobs/missing/cancel`, { method: 'POST' })).status, 401);
+    assert.equal((await httpJson(`${f.baseUrl}/runtime/plan-jobs/missing/cancel`, {
+      method: 'POST', headers: { ...authHeaders, origin: 'http://evil.example' },
+    })).status, 401);
+    const badRecent = await httpJson(`${f.baseUrl}/runtime/jobs/queue?recent=abc`, { headers: authHeaders });
+    assert.equal(badRecent.body.code, 'JOB_INVALID_INPUT');
+    const hugeRecent = await httpJson(`${f.baseUrl}/runtime/jobs/queue?recent=201`, { headers: authHeaders });
+    assert.equal(hugeRecent.body.code, 'JOB_INVALID_INPUT');
+    const missingCancel = await httpJson(`${f.baseUrl}/runtime/plan-jobs/missing/cancel`, {
+      method: 'POST', headers: authHeaders,
+    });
+    assert.equal(missingCancel.body.code, 'JOB_NOT_FOUND');
+
+    // 2. Neural motor.job.queue.get validation
+    assert.equal((await f.trigger('motor.job.queue.get', {}, 'command')).success, false);
+    assert.equal((await f.trigger('motor.job.queue.get', { scopeKey: 'spoof' }, 'query')).code, 'JOB_INVALID_INPUT');
+    assert.equal((await f.trigger('motor.job.queue.get', { recent: -1 }, 'query')).code, 'JOB_INVALID_INPUT');
+    assert.equal((await f.trigger('motor.job.queue.get', { recent: 51 }, 'query')).code, 'JOB_INVALID_INPUT');
+
+    // 3. Submit Plan A (non-cancellable in-flight) + Plan B (queued behind Plan A), check HTTP cancel & snapshots
+    const planASubmit = await httpJson(`${f.baseUrl}/runtime/plan-jobs`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        schemaVersion: 1,
+        idempotencyKey: 'cp-plan-a',
+        steps: [{ id: 'hold', toolId: 'cp.fixed', version: '1', inputs: { label: { literal: 'A' } } }],
+      }),
+    });
+    assert.equal(planASubmit.status, 202);
+    assert.equal(planASubmit.body.success, true);
+    const planAId: string = planASubmit.body.data.jobId;
+    await waitUntil(() => releases.has(planAId));
+
+    const planAStatus = await httpJson(`${f.baseUrl}/runtime/plan-jobs/${planAId}`, { headers: authHeaders });
+    assert.equal(planAStatus.body.data.kind, 'execution-plan');
+    assert.equal(planAStatus.body.data.state, 'running');
+    assert.equal(planAStatus.body.data.currentStepId, 'hold');
+    assert.equal(planAStatus.body.data.capabilities.canWithdraw, false);
+    assert.equal(planAStatus.body.data.capabilities.canCancel, false);
+    assert.equal(planAStatus.body.data.steps[0].toolId, 'cp.fixed');
+    assert.equal(planAStatus.body.data.steps[0].toolName, '控制面固定资源工具');
+
+    const unsupportedCancel = await httpJson(`${f.baseUrl}/runtime/plan-jobs/${planAId}/cancel`, {
+      method: 'POST', headers: authHeaders,
+    });
+    assert.equal(unsupportedCancel.body.success, false);
+    assert.equal(unsupportedCancel.body.code, 'JOB_CANCEL_UNSUPPORTED');
+
+    const planBSubmit = await httpJson(`${f.baseUrl}/runtime/plan-jobs`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        schemaVersion: 1,
+        idempotencyKey: 'cp-plan-b',
+        steps: [
+          { id: 's1', toolId: 'cp.fixed', version: '1', inputs: { label: { literal: 'B1' } } },
+          { id: 's2', toolId: 'text.count', version: '1', inputs: { text: { literal: 'hello' } } },
+        ],
+      }),
+    });
+    assert.equal(planBSubmit.status, 202);
+    const planBId: string = planBSubmit.body.data.jobId;
+
+    // Wait for scheduler to record Plan B waiting reason (global_capacity on this limit=1 fixture)
+    await waitUntil(async () => {
+      const res = await httpJson(`${f.baseUrl}/runtime/plan-jobs/${planBId}`, { headers: authHeaders });
+      return Boolean(res.body.data?.waiting);
+    });
+
+    const planBStatus = (await httpJson(`${f.baseUrl}/runtime/plan-jobs/${planBId}`, { headers: authHeaders })).body.data;
+    const httpQueue = (await httpJson(`${f.baseUrl}/runtime/jobs/queue`, { headers: authHeaders })).body.data;
+    const neuralQueueRes = await f.trigger('motor.job.queue.get', {}, 'query');
+    assert.equal(neuralQueueRes.success, true, JSON.stringify(neuralQueueRes));
+    const neuralQueue = neuralQueueRes.data;
+
+    assert.equal(httpQueue.limits.running, 1);
+    assert.equal(httpQueue.limits.managed, 3);
+    assert.equal(httpQueue.limits.runningCount, 1);
+    assert.equal(httpQueue.limits.managedCount, 2);
+    assert.deepEqual(neuralQueue.limits, httpQueue.limits);
+    assert.ok(httpQueue.resources.some((r: any) => r.key === 'engine:control-plane' && r.activeCount === 1));
+
+    const httpPlanB = httpQueue.jobs.find((j: any) => j.jobId === planBId);
+    const neuralPlanB = neuralQueue.jobs.find((j: any) => j.jobId === planBId);
+    assert.ok(httpPlanB && neuralPlanB);
+    for (const item of httpQueue.jobs) assertSafeQueueItem(item);
+    for (const item of neuralQueue.jobs) assertSafeQueueItem(item);
+    assert.deepEqual(httpPlanB.waiting, planBStatus.waiting);
+    assert.deepEqual(neuralPlanB.waiting, planBStatus.waiting);
+    assert.deepEqual(httpPlanB.capabilities, planBStatus.capabilities);
+    assert.deepEqual(neuralPlanB.capabilities, planBStatus.capabilities);
+    assert.equal(httpPlanB.enqueuedAt, planBStatus.enqueuedAt);
+    assert.equal(httpPlanB.currentStepId, 's1');
+    assert.equal(planBStatus.capabilities.canWithdraw, true);
+    assert.equal(planBStatus.capabilities.canCancel, false);
+
+    // Withdraw queued Plan B via HTTP POST /runtime/plan-jobs/:id/cancel
+    const planBCancel = await httpJson(`${f.baseUrl}/runtime/plan-jobs/${planBId}/cancel`, {
+      method: 'POST', headers: authHeaders,
+    });
+    assert.equal(planBCancel.status, 200);
+    assert.equal(planBCancel.body.success, true);
+    assert.equal(planBCancel.body.data.state, 'cancelled');
+    assert.equal(planBCancel.body.data.waiting, undefined);
+    assert.equal(planBCancel.body.data.capabilities.canWithdraw, false);
+    assert.deepEqual(planBCancel.body.data.steps.map((s: any) => s.state), ['skipped', 'skipped']);
+
+    // Release Plan A and verify events for both Plan A & Plan B
+    releases.get(planAId)!();
+    await waitUntil(async () => (await httpJson(`${f.baseUrl}/runtime/plan-jobs/${planAId}`, { headers: authHeaders })).body.data.state === 'succeeded');
+    const planAEvents = events.filter(e => e.topic === 'motor.job.changed' && e.payload.jobId === planAId);
+    assert.deepEqual(planAEvents.map(e => e.payload.state), ['accepted', 'running', 'succeeded']);
+    assert.ok(planAEvents.every((e, i) => !i || e.payload.seq > planAEvents[i - 1].payload.seq));
+    assert.ok(events.some(e => e.topic === 'motor.job.settled' && e.payload.jobId === planAId && e.payload.state === 'succeeded'));
+    assert.ok(events.some(e => e.topic === 'motor.job.settled' && e.payload.jobId === planBId && e.payload.state === 'cancelled'));
+
+    // 4. In-flight cancellable plan job via HTTP POST /runtime/plan-jobs/:id/cancel
+    const planCSubmit = await httpJson(`${f.baseUrl}/runtime/plan-jobs`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        schemaVersion: 1,
+        idempotencyKey: 'cp-plan-c',
+        steps: [
+          { id: 'c1', toolId: 'cp.cancellable', version: '1', inputs: { label: { literal: 'C1' } } },
+          { id: 'c2', toolId: 'text.count', version: '1', inputs: { text: { literal: 'after' } } },
+        ],
+      }),
+    });
+    const planCId: string = planCSubmit.body.data.jobId;
+    await waitUntil(() => releases.has(planCId));
+    const planCRunning = (await httpJson(`${f.baseUrl}/runtime/plan-jobs/${planCId}`, { headers: authHeaders })).body.data;
+    assert.equal(planCRunning.capabilities.canCancel, true);
+    assert.equal(planCRunning.capabilities.canWithdraw, false);
+
+    const planCCancel = await httpJson(`${f.baseUrl}/runtime/plan-jobs/${planCId}/cancel`, {
+      method: 'POST', headers: authHeaders,
+    });
+    assert.equal(planCCancel.body.success, true);
+    assert.equal(planCCancel.body.data.state, 'cancelling');
+    await waitUntil(async () => (await httpJson(`${f.baseUrl}/runtime/plan-jobs/${planCId}`, { headers: authHeaders })).body.data.state === 'cancelled');
+    assert.ok(signals.get(planCId)?.aborted);
+    const planCResult = (await httpJson(`${f.baseUrl}/runtime/plan-jobs/${planCId}/result`, { headers: authHeaders })).body.data;
+    assert.deepEqual(planCResult.steps.map((s: any) => s.state), ['cancelled', 'skipped']);
+    assert.ok(events.some(e => e.topic === 'motor.job.changed' && e.payload.jobId === planCId && e.payload.state === 'cancelling'));
+    assert.ok(events.some(e => e.topic === 'motor.job.settled' && e.payload.jobId === planCId && e.payload.state === 'cancelled'));
+
+    // 5. Legacy Job waiting/capabilities/enqueuedAt consistency across get + queue + Neural
+    const runningLegacy = await f.trigger('motor.job.submit', {
+      idempotencyKey: 'cp-legacy-run', kind: 'pi-workspace', spec: { cwd: '.', prompt: 'WAIT_FOR_CANCEL' },
+    });
+    await pollJob(f, runningLegacy.data.jobId, state => state === 'running');
+    const queuedLegacy = await f.trigger('motor.job.submit', {
+      idempotencyKey: 'cp-legacy-wait', kind: 'pi-workspace', spec: { cwd: '.', prompt: 'Read public.txt' },
+    });
+    await waitUntil(async () => Boolean((await f.trigger('motor.job.get', { jobId: queuedLegacy.data.jobId })).data.waiting));
+    const legacyGet = (await f.trigger('motor.job.get', { jobId: queuedLegacy.data.jobId })).data;
+    const legacyQueueItem = (await httpJson(`${f.baseUrl}/runtime/jobs/queue`, { headers: authHeaders }))
+      .body.data.jobs.find((j: any) => j.jobId === queuedLegacy.data.jobId);
+    const legacyNeuralItem = (await f.trigger('motor.job.queue.get', {}, 'query'))
+      .data.jobs.find((j: any) => j.jobId === queuedLegacy.data.jobId);
+    assert.deepEqual(legacyQueueItem.waiting, legacyGet.waiting);
+    assert.deepEqual(legacyNeuralItem.waiting, legacyGet.waiting);
+    assert.deepEqual(legacyQueueItem.capabilities, legacyGet.capabilities);
+    assert.equal(legacyQueueItem.enqueuedAt, legacyGet.enqueuedAt);
+    assert.equal(legacyGet.capabilities.canWithdraw, true);
+    assert.equal(legacyGet.capabilities.canCancel, false);
+
+    await f.trigger('motor.job.cancel', { jobId: queuedLegacy.data.jobId });
+    await f.trigger('motor.job.cancel', { jobId: runningLegacy.data.jobId });
+    await pollJob(f, runningLegacy.data.jobId, state => state === 'cancelled');
+  } finally {
+    for (const finish of releases.values()) finish();
+    unregisterTools();
+  }
+  console.log('Job control plane (HTTP cancel, queue, Neural motor.job.queue.get & plan events): PASS');
+}
+
+export async function verifyPlanTimeoutAndResourceQueue() {
+  const prevRunning = process.env.HUMAN_JOB_MAX_GLOBAL_RUNNING_UNITS;
+  const prevManaged = process.env.HUMAN_JOB_MAX_MANAGED_JOBS;
+  const prevGrace = process.env.HUMAN_JOB_TIMEOUT_GRACE_MS;
+  const prevPlan = process.env.HUMAN_ENABLE_PLAN_JOBS;
+  process.env.HUMAN_JOB_MAX_GLOBAL_RUNNING_UNITS = '2';
+  process.env.HUMAN_JOB_MAX_MANAGED_JOBS = '10';
+  process.env.HUMAN_JOB_TIMEOUT_GRACE_MS = '50';
+  process.env.HUMAN_ENABLE_PLAN_JOBS = '1';
+
+  const f = await jobHttpFixture();
+  const socket = io(`${f.baseUrl}/neural`, { transports: ['websocket'], autoConnect: false });
+  const events: JobEvent[] = [];
+  const waitSocket = (name: string) => new Promise<void>((resolve, reject) => {
+    const ready = () => { clearTimeout(timer); resolve(); };
+    const timer = setTimeout(() => { socket.off(name, ready); reject(new Error(`WS ${name} timeout`)); }, 3000);
+    socket.once(name, ready);
+  });
+  const releases = new Map<string, () => void>();
+  try {
+    const token = randomBytes(32).toString('hex');
+    f.app.get(RuntimeService).configure({ ownerToken: token, expectedServiceInstanceId: runtimeIdentity.instanceId });
+    const authHeaders = { 'x-human-owner-token': token, 'content-type': 'application/json' };
+    const host = f.app.get(JobsHostService);
+
+    socket.on('message', msg => events.push(msg));
+    const connected = waitSocket('connect'); socket.connect(); await connected;
+    const registered = waitSocket('registered');
+    socket.emit('register', { protocolVersion: 1, serviceInstanceId: 'cp-timeout-client',
+      actor: { actorId: 'cp-timeout-client', runtime: 'electron', system: 'body' } });
+    await registered;
+    const subscribed = waitSocket('subscribed');
+    socket.emit('subscribe', { topics: ['motor.job.*'], kinds: ['event'] });
+    await subscribed;
+
+    const unregister = host.planTools.include(() => [
+      {
+        toolId: 'cp.res.hold',
+        version: '1',
+        name: '资源占位工具',
+        inputs: { label: 'string' },
+        outputs: { ok: 'string' },
+        resources: [{ key: 'engine:shared-cp', defaultCapacity: 1 }],
+        async run({ label }, jobId) {
+          await new Promise<void>(resolve => releases.set(jobId, resolve));
+          return { ok: String(label) };
+        },
+      },
+      {
+        toolId: 'cp.res.slow',
+        version: '1',
+        name: '超时宽限工具',
+        inputs: { label: 'string' },
+        outputs: { ok: 'string' },
+        timeoutMs: 25,
+        resources: [{ key: 'engine:timeout-cp', defaultCapacity: 1 }],
+        capabilities: { survivesHost: true },
+        async run({ label }, jobId) {
+          await new Promise<void>(resolve => releases.set(jobId, resolve));
+          return { ok: String(label) };
+        },
+      },
+    ]);
+
+    try {
+      // 1. Resource-busy waiting + multi-step partial withdrawal preserving step 1 output
+      const first = (await httpJson(`${f.baseUrl}/runtime/plan-jobs`, {
+        method: 'POST', headers: authHeaders,
+        body: JSON.stringify({
+          schemaVersion: 1, idempotencyKey: 'res-first',
+          steps: [{ id: 'hold', toolId: 'cp.res.hold', version: '1', inputs: { label: { literal: 'one' } } }],
+        }),
+      })).body.data.jobId as string;
+      await waitUntil(() => releases.has(first));
+
+      const multi = (await httpJson(`${f.baseUrl}/runtime/plan-jobs`, {
+        method: 'POST', headers: authHeaders,
+        body: JSON.stringify({
+          schemaVersion: 1, idempotencyKey: 'res-multi',
+          steps: [
+            { id: 'step1', toolId: 'text.count', version: '1', inputs: { text: { literal: 'abcde' } } },
+            { id: 'step2', toolId: 'cp.res.hold', version: '1', inputs: { label: { literal: 'two' } } },
+          ],
+        }),
+      })).body.data.jobId as string;
+
+      await waitUntil(async () => {
+        const status = (await httpJson(`${f.baseUrl}/runtime/plan-jobs/${multi}`, { headers: authHeaders })).body.data;
+        return status.waiting?.kind === 'resource_busy' && status.waiting?.stepId === 'step2';
+      });
+      const multiStatus = (await httpJson(`${f.baseUrl}/runtime/plan-jobs/${multi}`, { headers: authHeaders })).body.data;
+      const multiQueue = (await f.trigger('motor.job.queue.get', {}, 'query')).data.jobs.find((j: any) => j.jobId === multi);
+      assert.equal(multiStatus.currentStepId, 'step2');
+      assert.equal(multiStatus.capabilities.canWithdraw, true);
+      assert.deepEqual(multiQueue.waiting, multiStatus.waiting);
+      assert.equal(multiQueue.waiting.resourceKey, 'engine:shared-cp');
+      assert.equal(multiQueue.waiting.aheadCount, 0);
+
+      const withdrawn = (await httpJson(`${f.baseUrl}/runtime/plan-jobs/${multi}/cancel`, {
+        method: 'POST', headers: authHeaders,
+      })).body.data;
+      assert.equal(withdrawn.state, 'cancelled');
+      assert.deepEqual(withdrawn.steps.map((s: any) => s.state), ['succeeded', 'skipped']);
+      const partialResult = (await httpJson(`${f.baseUrl}/runtime/plan-jobs/${multi}/result`, { headers: authHeaders })).body.data;
+      assert.equal(partialResult.steps[0].outputs.count, 5);
+      releases.get(first)!();
+
+      // 2. timing_out -> unknown + timeoutRequestedAt + draining + no settled event
+      const slow = (await httpJson(`${f.baseUrl}/runtime/plan-jobs`, {
+        method: 'POST', headers: authHeaders,
+        body: JSON.stringify({
+          schemaVersion: 1, idempotencyKey: 'timeout-plan',
+          steps: [{ id: 'slow', toolId: 'cp.res.slow', version: '1', inputs: { label: { literal: 'late' } } }],
+        }),
+      })).body.data.jobId as string;
+
+      await waitUntil(() => events.some(e => e.topic === 'motor.job.changed' && e.payload.jobId === slow && e.payload.state === 'timing_out'));
+      const timingOutEvent = events.find(e => e.topic === 'motor.job.changed' && e.payload.jobId === slow && e.payload.state === 'timing_out')!;
+      assert.ok(typeof timingOutEvent.payload.timeoutRequestedAt === 'number');
+      assert.ok(!events.some(e => e.topic === 'motor.job.settled' && e.payload.jobId === slow));
+
+      await waitUntil(async () => (await httpJson(`${f.baseUrl}/runtime/plan-jobs/${slow}`, { headers: authHeaders })).body.data.state === 'unknown');
+      const slowStatus = (await httpJson(`${f.baseUrl}/runtime/plan-jobs/${slow}`, { headers: authHeaders })).body.data;
+      const queueAfter = (await httpJson(`${f.baseUrl}/runtime/jobs/queue`, { headers: authHeaders })).body.data;
+      const slowQueue = queueAfter.jobs.find((j: any) => j.jobId === slow);
+      assert.equal(slowQueue.timeoutRequestedAt, slowStatus.timeoutRequestedAt);
+      assert.equal(slowQueue.capabilities.canWithdraw, false);
+      assert.ok(queueAfter.resources.some((r: any) => r.key === 'engine:timeout-cp' && r.drainingCount === 1));
+      assert.ok(events.some(e => e.topic === 'motor.job.changed' && e.payload.jobId === slow && e.payload.state === 'unknown'));
+      assert.ok(!events.some(e => e.topic === 'motor.job.settled' && e.payload.jobId === slow));
+
+      releases.get(slow)!();
+      await waitUntil(async () => {
+        const res = (await httpJson(`${f.baseUrl}/runtime/jobs/queue`, { headers: authHeaders })).body.data;
+        return !res.resources.some((r: any) => r.key === 'engine:timeout-cp');
+      });
+    } finally {
+      for (const finish of releases.values()) finish();
+      unregister();
+    }
+  } finally {
+    socket.disconnect();
+    await f.close();
+    if (prevRunning === undefined) delete process.env.HUMAN_JOB_MAX_GLOBAL_RUNNING_UNITS; else process.env.HUMAN_JOB_MAX_GLOBAL_RUNNING_UNITS = prevRunning;
+    if (prevManaged === undefined) delete process.env.HUMAN_JOB_MAX_MANAGED_JOBS; else process.env.HUMAN_JOB_MAX_MANAGED_JOBS = prevManaged;
+    if (prevGrace === undefined) delete process.env.HUMAN_JOB_TIMEOUT_GRACE_MS; else process.env.HUMAN_JOB_TIMEOUT_GRACE_MS = prevGrace;
+    if (prevPlan === undefined) delete process.env.HUMAN_ENABLE_PLAN_JOBS; else process.env.HUMAN_ENABLE_PLAN_JOBS = prevPlan;
+  }
+  console.log('Job control plane timeout/resource queue: PASS');
+}

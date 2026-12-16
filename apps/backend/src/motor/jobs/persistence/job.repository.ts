@@ -71,6 +71,12 @@ export class JobRepository {
     return job;
   }
 
+  /** Safe event/internal snapshot without approval path fields. */
+  eventSnapshot(scopeKey: string, jobId: string): JobSnapshot {
+    this.ready();
+    return jobSnapshot(this.row(scopeKey, jobId));
+  }
+
   result(scopeKey: string, jobId: string) {
     this.ready();
     this.row(scopeKey, jobId); // scope/not-found validation before looking up results
@@ -120,7 +126,7 @@ export class JobRepository {
         VALUES (?,?,?,?,?,?,'pending',?,?)`).run(approval.approvalId, jobId, job.seq, target.operation,
         target.path, target.workspaceRoot, now, expiresAt);
       this.update(row, job);
-      return { job, approval };
+      return { job: jobSnapshot(this.row(scope, jobId)), approval };
     });
   }
 
@@ -134,7 +140,7 @@ export class JobRepository {
         .run(status, now, status === 'expired' ? 'timeout' : 'electron', request.approvalId, request.jobId, request.seq);
       if (updated.changes !== 1) throw new JobError('JOB_STALE_VERSION', 'Approval is no longer pending');
       this.update(row, job);
-      return job;
+      return jobSnapshot(this.row(scope, request.jobId));
     });
   }
 
@@ -151,7 +157,7 @@ export class JobRepository {
         || !Number.isSafeInteger(current.seq + 1)) throw new JobError('JOB_INVALID_INPUT', 'Invalid progress time or version');
       const next = { ...current, progress, seq: row.seq + 1 };
       this.update(row, next);
-      return next;
+      return jobSnapshot(this.row(scopeKey, jobId));
     });
   }
 
@@ -176,8 +182,11 @@ export class JobRepository {
         this.db.prepare("UPDATE motor_job_approvals SET status='invalidated', decided_at=? WHERE job_id=? AND status='pending'")
           .run(now, jobId);
       }
-      if (next !== current) this.update(row, next);
-      return next;
+      if (next !== current) {
+        this.update(row, next);
+        return jobSnapshot(this.row(scopeKey, jobId));
+      }
+      return current;
     });
   }
 
@@ -201,7 +210,7 @@ export class JobRepository {
       next.resultRef = insertJobResult(this.db, jobId, outcome, now);
       if (row.kind === 'agent-delegation') this.db.prepare('UPDATE motor_jobs SET fence_json=NULL WHERE job_id=?').run(jobId);
       this.update(row, next);
-      return next;
+      return jobSnapshot(this.row(scopeKey, jobId));
     });
   }
 

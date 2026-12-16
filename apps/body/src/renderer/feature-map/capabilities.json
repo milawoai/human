@@ -98,6 +98,8 @@
         ],
         "evidence": [
           "apps/backend/src/motor/jobs/neural/job-handler.ts",
+          "apps/backend/src/motor/jobs/neural/job-queue.controller.ts",
+          "apps/backend/src/motor/jobs/neural/job-events.ts",
           "apps/backend/src/motor/resources/resource-pool.service.ts",
           "apps/backend/src/motor/jobs/persistence/job-queue.repository.ts",
           "apps/backend/src/motor/jobs/scheduler/job-scheduler.service.ts",
@@ -107,11 +109,14 @@
         "interfaces": [
           "topic:motor.job.submit",
           "topic:motor.job.get",
+          "topic:motor.job.queue.get",
           "topic:motor.job.result",
           "topic:motor.job.cancel",
-          "event:motor.job.changed"
+          "event:motor.job.changed",
+          "event:motor.job.settled",
+          "http:GET /runtime/jobs/queue"
         ],
-        "expansion": "旧任务与计划步骤统一调度，默认最多在管 50 个、并行 4 个。审批让出运行名额，保留独占资源。队列查询和桌面视图待接入。"
+        "expansion": "旧任务与计划步骤统一调度，默认最多在管 50 个、并行 4 个。审批让出运行名额，保留独占资源。后端统一队列查询、取消接口与计划事件已接入，桌面队列视图待接入。"
       },
       "user": {
         "summary": "任务受理后可以用同一个 ID 查状态、取消和取结果。",
@@ -704,9 +709,13 @@
           "http:GET /runtime/plan-jobs/tools",
           "http:POST /runtime/plan-jobs",
           "http:GET /runtime/plan-jobs/:id",
-          "http:GET /runtime/plan-jobs/:id/result"
+          "http:GET /runtime/plan-jobs/:id/result",
+          "http:POST /runtime/plan-jobs/:id/cancel",
+          "http:GET /runtime/jobs/queue",
+          "event:motor.job.changed",
+          "event:motor.job.settled"
         ],
-        "expansion": "按需接入更多工具，步骤恢复作为执行能力选项。"
+        "expansion": "后端已补齐计划取消与队列查询，桌面队列面板与取消入口待 Slice 6 接入；后续按需接入更多工具，步骤恢复作为执行能力选项。"
       },
       "user": {
         "summary": "统计字符并生成报告，或提交语音合成任务，按任务号查询和播放。",

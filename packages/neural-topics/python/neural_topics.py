@@ -35,6 +35,7 @@ NS = {
 TOPICS = {
     "MOTOR_JOB_SUBMIT": "motor.job.submit",
     "MOTOR_JOB_GET": "motor.job.get",
+    "MOTOR_JOB_QUEUE_GET": "motor.job.queue.get",
     "MOTOR_JOB_CANCEL": "motor.job.cancel",
     "MOTOR_JOB_CONTINUE": "motor.job.continue",
     "MOTOR_JOB_RESULT": "motor.job.result",
@@ -129,6 +130,12 @@ SUB = {
 # ──────────────────────────────────────────────
 
 ACTORS = {
+    "MOTOR_JOBS": {
+        "actorId": "motor-jobs",
+        "runtime": "nest",
+        "system": "motor",
+        "module": "jobs",
+    },
     "SENSORY_HEARING": {
         "actorId": "sensory-hearing",
         "runtime": "python",
@@ -184,6 +191,15 @@ ACTORS = {
 # ──────────────────────────────────────────────
 
 CAPABILITIES = [
+    {
+        "id": "motor.job.queue.get",
+        "actor": ACTORS["MOTOR_JOBS"],
+        "topic": TOPICS["MOTOR_JOB_QUEUE_GET"],
+        "kinds": ["query"],
+        "mode": "once",
+        "enabled": True,
+        "online": True,
+    },
     {
         "id": "sensory.hearing.caption_stream",
         "actor": ACTORS["SENSORY_HEARING"],

@@ -1,10 +1,12 @@
-import { JobQueueRepository, admissionLimit, managedStates } from '../persistence/job-queue.repository';
+import { JobQueueRepository, admissionLimit, isManagedState, managedStates } from '../persistence/job-queue.repository';
 import { randomUUID } from 'node:crypto';
 import type { Database } from 'better-sqlite3';
 import { decideJobAdmission } from '../core/job-admission';
 import { JobError } from '../jobs.errors';
+import type { JobFailure, JobState } from '../jobs.types';
 import { jobTransaction } from '../persistence/job-database';
 import { assertJobOwner } from '../persistence/job-owner-row';
+import { parseWaitingSnapshot } from '../persistence/job-row';
 import { fingerprintPlanRequest, parsePlanRequest, type PlanRequest, type PlanStep, type PlanValue } from './plan-contract';
 
 export interface PlanSource {
@@ -92,6 +94,50 @@ export class PlanStore {
         outputs: row.result_json === null ? undefined : JSON.parse(row.result_json) as Record<string, PlanValue>,
         error: row.error_json === null ? undefined : JSON.parse(row.error_json) as { code: string; message: string },
       })),
+    };
+  }
+
+  inspect(scope: string, jobId: string) {
+    const job = this.db.prepare(`SELECT j.state,j.seq,j.reason,j.created_at,j.enqueued_at,
+      j.started_at,j.finished_at,j.cancel_requested_at,j.timeout_requested_at,
+      j.waiting_json,j.error_json,p.plan_json,p.source_json
+      FROM motor_jobs j
+      JOIN motor_job_plans p ON p.job_id=j.job_id WHERE j.job_id=? AND j.scope_key=?`)
+      .get(jobId, scope) as {
+      state: JobState; seq: number; reason: string | null;
+      created_at: number; enqueued_at: number | null; started_at: number | null;
+      finished_at: number | null; cancel_requested_at: number | null;
+      timeout_requested_at: number | null; waiting_json: string | null;
+      error_json: string | null; plan_json: string; source_json: string;
+    } | undefined;
+    if (!job) throw new JobError('JOB_NOT_FOUND', 'Plan Job is not in this scope');
+    const rows = this.db.prepare(`SELECT step_id,state FROM motor_job_plan_steps
+      WHERE job_id=? ORDER BY position`).all(jobId) as Array<{ step_id: string; state: string }>;
+    const plan = JSON.parse(job.plan_json) as { schemaVersion: 1; steps: FrozenStep[] };
+    const source = JSON.parse(job.source_json) as PlanSource;
+    const currentStepId = isManagedState(job.state)
+      ? rows.find(row => row.state !== 'succeeded')?.step_id
+      : undefined;
+    const waiting = parseWaitingSnapshot(job.waiting_json);
+    return {
+      jobId,
+      state: job.state,
+      seq: job.seq,
+      reason: job.reason,
+      createdAt: job.created_at,
+      enqueuedAt: job.enqueued_at ?? job.created_at,
+      ...(job.started_at === null ? {} : { startedAt: job.started_at }),
+      ...(job.finished_at === null ? {} : { finishedAt: job.finished_at }),
+      ...(job.cancel_requested_at === null ? {} : { cancelRequestedAt: job.cancel_requested_at }),
+      ...(job.timeout_requested_at === null ? {} : { timeoutRequestedAt: job.timeout_requested_at }),
+      ...(waiting === undefined ? {} : { waiting }),
+      ...(job.error_json === null ? {} : { error: JSON.parse(job.error_json) as JobFailure }),
+      source: source.kind,
+      ...(currentStepId === undefined ? {} : { currentStepId }),
+      dispatchable: this.queue.isDispatchable(jobId),
+      cancelRequested: job.cancel_requested_at !== null,
+      plan,
+      steps: rows.map(row => ({ stepId: row.step_id, state: row.state })),
     };
   }
 

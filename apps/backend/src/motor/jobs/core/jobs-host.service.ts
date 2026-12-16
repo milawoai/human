@@ -16,10 +16,19 @@ import { JobService } from './job.service';
 import { PlanStore } from '../plan/plan-store';
 import { LocalPlanRunner } from '../plan/local-plan-runner';
 import { jobDatabase } from '../persistence/job-database';
+import { legacyJobCapabilities } from '../persistence/job-row';
 import { JobError } from '../jobs.errors';
 import { schedulerLimits, configuredJobPromptMaxChars } from '../jobs.config';
 import { JobEvents } from '../neural/job-events';
-import { DURABLE_JOB_KIND, type JobExecutor, type PiWorkspaceSpec, type WorkerOutcome } from '../jobs.types';
+import {
+  DURABLE_JOB_KIND,
+  type JobExecutor,
+  type JobQueueItem,
+  type JobQueueSnapshot,
+  type JobSnapshot,
+  type PiWorkspaceSpec,
+  type WorkerOutcome,
+} from '../jobs.types';
 import { parseSubmitJob } from './job-input';
 import type { AcpAgentRegistry } from '@/motor/agent-delegation/acp/acp-agent-registry';
 
@@ -39,6 +48,8 @@ export class JobsHostService implements OnModuleInit, OnApplicationBootstrap, Be
   private service?: JobService;
   private scheduler?: JobSchedulerService;
   private plans?: LocalPlanRunner;
+  private queueRepo?: JobQueueRepository;
+  private limits?: ReturnType<typeof schedulerLimits>;
   private accepting = false;
   private owns = false;
   private failure?: JobError;
@@ -55,6 +66,7 @@ export class JobsHostService implements OnModuleInit, OnApplicationBootstrap, Be
       if (!promptMaxChars) throw new JobError('JOB_NOT_READY', 'HUMAN_JOB_PROMPT_MAX_CHARS must be an integer from 1 to 1000000');
       this.promptMaxChars = promptMaxChars;
       const limits = schedulerLimits();
+      this.limits = limits;
       this.repository = new JobRepository(this.source, runtimeIdentity.instanceId, undefined, promptMaxChars, limits.managed);
       this.repository.initialize();
       this.owner = new JobOwner(this.source, runtimeIdentity);
@@ -70,12 +82,15 @@ export class JobsHostService implements OnModuleInit, OnApplicationBootstrap, Be
           this.agentProfiles.require(spec.agentId);
         }
         if (item.kind === DURABLE_JOB_KIND) this.requireDurable();
-        this.registry.require(this.repository!.get(item.scopeKey, item.jobId).kind);
+        const kind = this.repository!.get(item.scopeKey, item.jobId).kind;
+        if (kind === 'execution-plan') throw new Error('Unexpected plan job in legacy adapter');
+        this.registry.require(kind);
       });
       const store = new PlanStore(jobDatabase(this.source), runtimeIdentity.instanceId, undefined, limits.managed);
+      this.queueRepo = store.queue;
       const diagnostic = () => this.logger.warn('Job scheduler operation failed; inspect persisted state');
       const changed = (scope: string, id: string) => {
-        if (scope === this.scopeKey) this.events.changed(this.repository!.get(scope, id));
+        if (scope === this.scopeKey) this.events.changed(this.eventSnapshot(scope, id));
       };
       this.scheduler = new JobSchedulerService(store.queue, store.ownerInstanceId, this.pool, limits.running, item => {
         if (item.scopeKey !== this.scopeKey) throw new Error('Deployment scope changed');
@@ -121,8 +136,13 @@ export class JobsHostService implements OnModuleInit, OnApplicationBootstrap, Be
         for (const key of fence.resourceKeys) this.pool.installFence(fence.fenceId, key, 'Unconfirmed previous execution');
       }
       for (const job of recovered) {
-        if (job.state === 'accepted' || String(job.kind) === 'execution-plan') continue;
+        if (job.state === 'accepted' || (job.kind === 'execution-plan' && job.state !== 'unknown')) continue;
         let state = job;
+        if (job.kind === 'execution-plan') {
+          try {
+            state = this.plans!.eventSnapshot(this.repository!.recoveryScope(job.jobId), job.jobId);
+          } catch { this.logger.warn('Plan Job recovery snapshot failed'); }
+        }
         if (job.kind === DURABLE_JOB_KIND) {
           const recoveryScope = this.repository!.recoveryScope(job.jobId);
           let outcome: WorkerOutcome | undefined;
@@ -181,10 +201,59 @@ export class JobsHostService implements OnModuleInit, OnApplicationBootstrap, Be
   planStatus(jobId: string) { this.ready(); return this.plans!.status(this.scopeKey, jobId); }
   planResult(jobId: string) { this.ready(); return this.plans!.result(this.scopeKey, jobId); }
 
+  queue(recent = 50): JobQueueSnapshot {
+    this.ready();
+    if (!Number.isSafeInteger(recent) || recent < 0 || recent > 200) {
+      throw new JobError('JOB_INVALID_INPUT', 'Invalid queue history limit');
+    }
+    const rows = this.queueRepo!.listByScope(this.scopeKey, recent);
+    const jobs: JobQueueItem[] = rows.map(row => {
+      if (row.kind === 'execution-plan') {
+        const plan = this.plans!.status(this.scopeKey, row.jobId);
+        return {
+          jobId: plan.jobId,
+          kind: plan.kind,
+          state: plan.state,
+          seq: plan.seq,
+          createdAt: plan.createdAt,
+          enqueuedAt: plan.enqueuedAt ?? row.enqueuedAt,
+          ...(plan.startedAt === undefined ? {} : { startedAt: plan.startedAt }),
+          ...(plan.finishedAt === undefined ? {} : { finishedAt: plan.finishedAt }),
+          ...(plan.cancelRequestedAt === undefined ? {} : { cancelRequestedAt: plan.cancelRequestedAt }),
+          ...(plan.timeoutRequestedAt === undefined ? {} : { timeoutRequestedAt: plan.timeoutRequestedAt }),
+          ...(plan.waiting === undefined ? {} : { waiting: plan.waiting }),
+          capabilities: plan.capabilities,
+          ...(plan.currentStepId === undefined ? {} : { currentStepId: plan.currentStepId }),
+          steps: plan.steps,
+          ...(plan.source === undefined ? {} : { source: plan.source }),
+          title: plan.title ?? row.title,
+          ...(plan.error === undefined ? {} : { error: plan.error }),
+          ...(plan.reason === null ? {} : { reason: plan.reason }),
+        };
+      }
+      return {
+        ...row,
+        capabilities: legacyJobCapabilities(row.kind, row.state),
+      };
+    });
+    const limits = this.limits!;
+    return {
+      jobs,
+      resources: this.pool.snapshot(),
+      limits: {
+        managed: limits.managed,
+        running: limits.running,
+        graceMs: limits.graceMs,
+        managedCount: this.queueRepo!.countManaged(),
+        runningCount: this.scheduler!.activeRunningUnits,
+      },
+    };
+  }
+
   get(jobId: string) {
     this.ready();
     const job = this.service!.get(this.scopeKey, jobId);
-    if (String(job.kind) === 'execution-plan') throw new JobError('JOB_NOT_FOUND', 'Job is not available through this entry');
+    if (job.kind === 'execution-plan') throw new JobError('JOB_NOT_FOUND', 'Job is not available through this entry');
     return job;
   }
   result(jobId: string) { this.get(jobId); return this.service!.result(this.scopeKey, jobId); }
@@ -226,10 +295,19 @@ export class JobsHostService implements OnModuleInit, OnApplicationBootstrap, Be
     if (!this.owns) return;
     await Promise.all([this.plans!.shutdown(), this.dispatcher!.shutdown(3000)]);
     for (const job of this.owner!.markUncertain('host shutdown before result confirmation')) {
-      try { this.events.changed(job); } catch { this.logger.warn('Job shutdown notification failed'); }
+      try {
+        const snapshot = job.kind === 'execution-plan'
+          ? this.plans!.eventSnapshot(this.repository!.recoveryScope(job.jobId), job.jobId)
+          : job;
+        this.events.changed(snapshot);
+      } catch { this.logger.warn('Job shutdown notification failed'); }
     }
     this.owner!.release();
     this.owns = false;
+  }
+  private eventSnapshot(scope: string, id: string): JobSnapshot {
+    const job = this.repository!.eventSnapshot(scope, id);
+    return job.kind === 'execution-plan' ? this.plans!.eventSnapshot(scope, id) : job;
   }
   private ready(): void {
     if (!this.accepting) throw this.failure ?? new JobError('JOB_NOT_READY', 'Job host is starting or stopping');

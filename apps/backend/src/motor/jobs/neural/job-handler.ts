@@ -8,7 +8,15 @@ import { JobError } from '../jobs.errors';
 import type { JobSnapshot } from '../jobs.types';
 import { JOB_ACTOR } from './job-events';
 
-const topics = [TOPIC.MOTOR_JOB_SUBMIT, TOPIC.MOTOR_JOB_GET, TOPIC.MOTOR_JOB_CANCEL, TOPIC.MOTOR_JOB_CONTINUE, TOPIC.MOTOR_JOB_RESULT];
+const queryTopics = [TOPIC.MOTOR_JOB_GET, TOPIC.MOTOR_JOB_QUEUE_GET, TOPIC.MOTOR_JOB_RESULT] as const;
+const topics = [
+  TOPIC.MOTOR_JOB_SUBMIT,
+  TOPIC.MOTOR_JOB_GET,
+  TOPIC.MOTOR_JOB_QUEUE_GET,
+  TOPIC.MOTOR_JOB_CANCEL,
+  TOPIC.MOTOR_JOB_CONTINUE,
+  TOPIC.MOTOR_JOB_RESULT,
+] as const;
 
 function statusResponse(job: JobSnapshot): JobSnapshot {
   const messageByState: Record<JobSnapshot['state'], string> = {
@@ -16,6 +24,7 @@ function statusResponse(job: JobSnapshot): JobSnapshot {
     running: job.progress?.message ?? '正在执行',
     awaiting_approval: '等待权限审批',
     cancelling: '正在取消',
+    timing_out: job.reason ?? '超时停止中',
     succeeded: '任务已完成',
     failed: '任务失败',
     cancelled: '任务已取消',
@@ -32,7 +41,7 @@ export class JobHandler implements OnModuleInit {
   onModuleInit(): void {
     this.core.registerInternalActor(JOB_ACTOR);
     const capabilities: Capability[] = topics.map(topic => ({ id: topic, topic, actor: JOB_ACTOR,
-      kinds: topic === TOPIC.MOTOR_JOB_GET || topic === TOPIC.MOTOR_JOB_RESULT ? ['query'] : ['command'],
+      kinds: (queryTopics as readonly string[]).includes(topic) ? ['query'] : ['command'],
       mode: 'once', enabled: true, online: true }));
     this.core.registerCapabilities(capabilities);
     this.http.registerCommandHandler(this);
@@ -41,13 +50,27 @@ export class JobHandler implements OnModuleInit {
   async handleCommand(message: BusMessage) {
     try {
       if (!this.canHandle(message.topic)) throw new JobError('JOB_INVALID_INPUT', 'Unsupported Job topic');
-      const query = message.topic === TOPIC.MOTOR_JOB_GET || message.topic === TOPIC.MOTOR_JOB_RESULT;
+      const query = (queryTopics as readonly string[]).includes(message.topic);
       if (message.kind !== (query ? 'query' : 'command')) throw new JobError('JOB_INVALID_INPUT', 'Wrong message kind for Job operation');
       if (message.topic === TOPIC.MOTOR_JOB_SUBMIT) {
         const result = this.host.submit(message.payload);
         return { success: true, data: { jobId: result.job.jobId, kind: result.job.kind,
           ...(result.job.agentId ? { agentId: result.job.agentId } : {}),
           state: result.job.state, seq: result.job.seq, reused: result.reused } };
+      }
+      if (message.topic === TOPIC.MOTOR_JOB_QUEUE_GET) {
+        const raw = message.payload;
+        if (raw !== undefined) {
+          if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Object.keys(raw).some(key => key !== 'recent')) {
+            throw new JobError('JOB_INVALID_INPUT', 'Expected only an optional queue history limit');
+          }
+          const recent = (raw as { recent?: unknown }).recent;
+          if (recent !== undefined && (!Number.isSafeInteger(recent) || (recent as number) < 0 || (recent as number) > 50)) {
+            throw new JobError('JOB_INVALID_INPUT', 'Invalid queue history limit');
+          }
+        }
+        const recent = (raw as { recent?: number } | undefined)?.recent ?? 50;
+        return { success: true, data: this.host.queue(recent) };
       }
       const payload = message.payload as { jobId?: unknown; seq?: number };
       const continuing = message.topic === TOPIC.MOTOR_JOB_CONTINUE;

@@ -9,7 +9,7 @@ export type JobTransition = { type: 'dispatch' } | { type: 'cancel' }
   | { type: 'continue' };
 
 export function occupiesJobSlot(state: JobState): boolean {
-  return state === 'accepted' || state === 'running' || state === 'awaiting_approval' || state === 'cancelling';
+  return state === 'accepted' || state === 'running' || state === 'awaiting_approval' || state === 'cancelling' || state === 'timing_out';
 }
 
 export function isJobSettled(state: JobState): boolean {

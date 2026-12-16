@@ -22,6 +22,8 @@ import {
 } from '@human/contracts';
 import { PluginResolver } from '../src/motor/motor-tool-runner/core/plugin-resolver';
 import { ToolExecutor } from '../src/motor/motor-tool-runner/core/tool-executor';
+import { ToolHandler, clampInteractiveWaitTimeoutMs } from '../src/motor/motor-tool-runner/neural/tool-handler';
+import { MotorToolRunnerService } from '../src/motor/motor-tool-runner/motor-tool-runner.service';
 import { resolveCacheFile } from '../src/motor/motor-tool-runner/tts-cache.controller';
 import { ToolConfigService } from '../src/brain/tool-config/tool-config.service';
 import { CAP, TOPIC } from 'neural-topics';
@@ -33,7 +35,16 @@ async function main(): Promise<void> {
   assert.strictEqual(CAP.BRAIN_CONVERSATION_CREATE.topic, TOPIC.BRAIN_CONVERSATION_CREATE);
   assert.strictEqual(CAP.BRAIN_CONVERSATION_CURRENT_GET.kinds[0], 'query');
   assert.strictEqual(CAP.BRAIN_CONVERSATION_TRANSCRIPT_GET.kinds[0], 'query');
-  console.log('✓ Conversation Neural topics（create/current/transcript）');
+  assert.strictEqual(TOPIC.MOTOR_JOB_QUEUE_GET, 'motor.job.queue.get');
+  assert.strictEqual(CAP.MOTOR_JOB_QUEUE_GET.topic, TOPIC.MOTOR_JOB_QUEUE_GET);
+  assert.strictEqual(CAP.MOTOR_JOB_QUEUE_GET.kinds[0], 'query');
+  const topicsJson = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../../packages/neural-topics/topics.json'), 'utf8'));
+  const pyTopics = fs.readFileSync(path.resolve(__dirname, '../../../packages/neural-topics/python/neural_topics.py'), 'utf8');
+  const syncedPyTopics = fs.readFileSync(path.resolve(__dirname, '../../../apps/python-service/module/common/neural_topics.py'), 'utf8');
+  assert.ok(JSON.stringify(topicsJson.topics['motor.job']).includes('motor.job.queue.get'));
+  assert.ok(pyTopics.includes('motor.job.queue.get'));
+  assert.strictEqual(syncedPyTopics, pyTopics, 'synced python neural_topics.py must match package source');
+  console.log('✓ Conversation & Job Queue Neural topics（create/current/transcript/motor.job.queue.get）');
 
   // ──────────────────────────────────────────────
   // 1. 类别契约校验
@@ -196,6 +207,65 @@ async function main(): Promise<void> {
   // 单例一致性：加载时与执行时必须同一注册表
   assert.strictEqual(getDefaultRegistry(), getDefaultRegistry(), 'getDefaultRegistry 应为单例');
   console.log('✓ 契约基线强制（省略 Schema 绕过 / 坏返回 / voices[].voiceId / 存量兼容 / 单例）');
+
+  // ──────────────────────────────────────────────
+  // 2.6 ToolHandler 交互等待上限钳制与信号净化
+  // ──────────────────────────────────────────────
+  assert.strictEqual(clampInteractiveWaitTimeoutMs(undefined), 4000);
+  assert.strictEqual(clampInteractiveWaitTimeoutMs(60_000), 4000);
+  assert.strictEqual(clampInteractiveWaitTimeoutMs(Infinity), 4000);
+  assert.strictEqual(clampInteractiveWaitTimeoutMs(Number.NaN), 4000);
+  assert.strictEqual(clampInteractiveWaitTimeoutMs('99999'), 4000);
+  assert.strictEqual(clampInteractiveWaitTimeoutMs(1234.9), 1234);
+  assert.strictEqual(clampInteractiveWaitTimeoutMs(0), 0);
+  assert.strictEqual(clampInteractiveWaitTimeoutMs(-50), 0);
+  const capturedContexts: any[] = [];
+  const captureExecutor = {
+    execute: async (_t: string, _c: string, _p: Record<string, unknown>, ctx: any) => {
+      capturedContexts.push(ctx);
+      return { success: true, data: {} };
+    },
+    executeByCapability: async (_c: string, _p: Record<string, unknown>, ctx: any) => {
+      capturedContexts.push(ctx);
+      return { success: true, data: {} };
+    },
+  };
+  const clampHandler = new ToolHandler(captureExecutor as any, {} as any);
+  await clampHandler.handleExecute({
+    tool: 'legacy-tool',
+    capability: 'do.thing',
+    interactiveWaitTimeoutMs: 99_999,
+    signal: { aborted: true } as any,
+  });
+  assert.strictEqual(capturedContexts[0].interactiveWaitTimeoutMs, 4000);
+  assert.strictEqual(capturedContexts[0].signal, undefined, '非真实 AbortSignal 的外部对象必须被过滤');
+  const realSignal = new AbortController().signal;
+  await clampHandler.handleExecute({
+    capability: 'do.thing',
+    interactiveWaitTimeoutMs: 1200,
+    signal: realSignal,
+  });
+  assert.strictEqual(capturedContexts[1].interactiveWaitTimeoutMs, 1200);
+  assert.strictEqual(capturedContexts[1].signal, realSignal);
+  const runnerStub = new MotorToolRunnerService(
+    {} as any,
+    captureExecutor as any,
+    {} as any,
+    clampHandler,
+    {} as any,
+    {} as any,
+    {} as any,
+  );
+  await runnerStub.handleCommand({
+    id: 'msg-clamp',
+    kind: 'command',
+    topic: 'motor.tool.execute',
+    source: { actorId: 'external', runtime: 'electron', system: 'body' },
+    timestamp: Date.now(),
+    payload: { tool: 'legacy-tool', capability: 'do.thing', interactiveWaitTimeoutMs: 60_000 },
+  });
+  assert.strictEqual(capturedContexts[2].interactiveWaitTimeoutMs, 4000);
+  console.log('✓ ToolHandler 外部 interactiveWaitTimeoutMs 上限钳制（<=4000ms）与信号过滤');
 
   // ──────────────────────────────────────────────
   // 3. PluginResolver：外部目录安装可达

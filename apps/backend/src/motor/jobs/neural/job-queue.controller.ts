@@ -1,0 +1,29 @@
+import { Controller, Get, Query, Req } from '@nestjs/common';
+import type { Request } from 'express';
+import { RuntimeService } from '../../../runtime/runtime.service';
+import { authorizeOwnerRequest, respondJobOperation } from '../core/http-owner';
+import { JobsHostService } from '../core/jobs-host.service';
+import { JobError } from '../jobs.errors';
+
+function parseRecentLimit(raw: unknown): number {
+  if (raw === undefined) return 50;
+  if (typeof raw !== 'string' || !/^\d+$/.test(raw)) {
+    throw new JobError('JOB_INVALID_INPUT', 'Invalid queue history limit');
+  }
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value < 0 || value > 200) {
+    throw new JobError('JOB_INVALID_INPUT', 'Invalid queue history limit');
+  }
+  return value;
+}
+
+@Controller('runtime/jobs')
+export class JobQueueController {
+  constructor(private readonly runtime: RuntimeService, private readonly jobs: JobsHostService) {}
+
+  @Get('queue')
+  queue(@Req() request: Request, @Query('recent') recent?: unknown) {
+    authorizeOwnerRequest(request, this.runtime);
+    return respondJobOperation(() => this.jobs.queue(parseRecentLimit(recent)));
+  }
+}

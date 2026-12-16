@@ -141,6 +141,9 @@ export class JobDispatcher {
       else startBudget();
       let outcome: WorkerOutcome;
       try {
+        if (running.kind === 'execution-plan') {
+          throw new JobError('JOB_EXECUTOR_UNAVAILABLE', 'Execution plan cannot run on legacy dispatcher');
+        }
         const executor = this.executors.require(running.kind);
         if (budgetExhausted) throw new JobError('JOB_BUDGET_EXCEEDED', 'Job execution budget exhausted');
         outcome = await executor.execute(spec, { jobId, signal: handle.controller.signal,

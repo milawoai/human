@@ -211,7 +211,9 @@ export class MotorToolRunnerService implements OnModuleInit, OnModuleDestroy, In
 
     switch (message.topic) {
       case MOTOR_TOPICS.TOOL_EXECUTE: {
-        const payload = message.payload as {
+        const payload = (message.payload && typeof message.payload === 'object' && !Array.isArray(message.payload)
+          ? message.payload
+          : {}) as {
           tool?: string;
           capability: string;
           parameters?: Record<string, unknown>;
@@ -225,7 +227,7 @@ export class MotorToolRunnerService implements OnModuleInit, OnModuleDestroy, In
           parameters: payload.parameters,
           sessionId: payload.sessionId,
           signal: payload.signal,
-          interactiveWaitTimeoutMs: Math.min(payload.interactiveWaitTimeoutMs ?? 4000, 4000),
+          interactiveWaitTimeoutMs: payload.interactiveWaitTimeoutMs,
         });
         return { success: result.success, data: result };
       }

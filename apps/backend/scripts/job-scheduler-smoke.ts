@@ -52,8 +52,8 @@ export async function schedulerCases() {
     const fixed = submit(step('fixed'));
     const b = submit(step('derived', 'b'));
     await turn();
-    assert.equal(waiting(both).resourceKey, 'workspace:a');
-    assert.equal(waiting(b).kind, 'global_capacity');
+    assert.equal(waiting(both)!.resourceKey, 'workspace:a');
+    assert.equal(waiting(b)!.kind, 'global_capacity');
     assert.deepEqual([...signals.keys()], [a, fixed]);
     assert.throws(() => runner.cancel('s', fixed), { code: 'JOB_CANCEL_UNSUPPORTED' });
     assert.equal(state(fixed), 'running');

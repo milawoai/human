@@ -1,5 +1,7 @@
+import type { ResourceBusyInfo } from '../resources/resource.types';
+
 export type JobState = 'accepted' | 'running' | 'awaiting_approval' | 'cancelling'
-  | 'succeeded' | 'failed' | 'cancelled' | 'unknown' | 'interrupted';
+  | 'timing_out' | 'succeeded' | 'failed' | 'cancelled' | 'unknown' | 'interrupted';
 
 export interface PiWorkspaceSpec {
   prompt: string; workspaceId?: string; workspace?: string; cwd: string; profileName?: string;
@@ -9,6 +11,7 @@ export interface AgentDelegationSpec {
 }
 export const DURABLE_JOB_KIND = 'pi-workspace-durable';
 export type JobKind = 'pi-workspace' | 'agent-delegation' | typeof DURABLE_JOB_KIND;
+export type StoredJobKind = JobKind | 'execution-plan';
 export type JobSpec = PiWorkspaceSpec | AgentDelegationSpec;
 export type SubmitJob =
   | { idempotencyKey: string; kind: 'pi-workspace'; spec: PiWorkspaceSpec }
@@ -20,21 +23,109 @@ export interface JobProgress { message: string; completed?: number; total?: numb
 export interface JobApprovalTarget { operation: 'read' | 'write' | 'ls'; path: string; workspaceRoot: string }
 export interface JobApproval extends JobApprovalTarget { approvalId: string; jobId: string; seq: number; expiresAt: number }
 export type JobApprovalDecision = 'once' | 'directory' | 'deny';
+
+export interface UnitCapabilities {
+  canWithdraw: boolean;
+  canCancel: boolean;
+  canContinue: boolean;
+  canRetryStep: boolean;
+}
+
+export interface WaitingSnapshot {
+  kind: 'global_capacity' | 'resource_busy' | 'approval';
+  since: number;
+  resourceKey?: string;
+  stepId?: string;
+  aheadCount?: number;
+  blockerSummary?: string;
+}
+
+export interface PlanStepSnapshot {
+  stepId: string;
+  state: string;
+  toolId?: string;
+  toolName?: string;
+}
+
+export interface PlanStatus {
+  jobId: string;
+  kind: 'execution-plan';
+  state: JobState;
+  seq: number;
+  createdAt: number;
+  enqueuedAt?: number;
+  startedAt?: number;
+  finishedAt?: number;
+  cancelRequestedAt?: number;
+  timeoutRequestedAt?: number;
+  reason: string | null;
+  error?: JobFailure;
+  waiting?: WaitingSnapshot;
+  capabilities: UnitCapabilities;
+  currentStepId?: string;
+  steps: PlanStepSnapshot[];
+  source?: 'conversation' | 'test';
+  title?: string;
+}
+
 export interface JobSnapshot {
   jobId: string;
-  kind: JobKind;
+  kind: StoredJobKind;
   agentId?: string;
   state: JobState;
   seq: number;
   createdAt: number;
+  enqueuedAt?: number;
   startedAt?: number;
   finishedAt?: number;
   progress?: JobProgress;
   resultRef?: string;
   error?: JobFailure;
   cancelRequestedAt?: number;
+  timeoutRequestedAt?: number;
   reason?: string;
   awaitingApproval?: Pick<JobApproval, 'approvalId' | 'operation' | 'path' | 'expiresAt'>;
+  waiting?: WaitingSnapshot;
+  capabilities?: UnitCapabilities;
+  currentStepId?: string;
+  steps?: PlanStepSnapshot[];
+  source?: 'conversation' | 'test';
+  title?: string;
+}
+
+export interface JobQueueItem {
+  jobId: string;
+  kind: StoredJobKind;
+  agentId?: string;
+  state: JobState;
+  seq: number;
+  createdAt: number;
+  enqueuedAt: number;
+  startedAt?: number;
+  finishedAt?: number;
+  cancelRequestedAt?: number;
+  timeoutRequestedAt?: number;
+  waiting?: WaitingSnapshot;
+  capabilities?: UnitCapabilities;
+  currentStepId?: string;
+  steps?: PlanStepSnapshot[];
+  source?: 'conversation' | 'test';
+  title: string;
+  error?: JobFailure;
+  reason?: string;
+  progress?: JobProgress;
+}
+
+export interface JobQueueSnapshot {
+  jobs: JobQueueItem[];
+  resources: ResourceBusyInfo[];
+  limits: {
+    managed: number;
+    running: number;
+    graceMs: number;
+    managedCount: number;
+    runningCount: number;
+  };
 }
 
 export interface WorkerOutcome {

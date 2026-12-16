@@ -1,9 +1,11 @@
 import type { ResourceBusyInfo } from '../../resources/resource.types';
 import type { Database } from 'better-sqlite3';
 import { JobError } from '../jobs.errors';
+import type { JobFailure, JobProgress, JobState, StoredJobKind, UnitCapabilities, WaitingSnapshot } from '../jobs.types';
 import { insertJobResult } from './job-result';
 import { assertJobOwner } from './job-owner-row';
 import { jobTransaction } from './job-database';
+import { parseWaitingSnapshot } from './job-row';
 
 const managed = new Set(['accepted', 'running', 'awaiting_approval', 'cancelling', 'timing_out']);
 export const managedStates = `('${[...managed].join("','")}')`;
@@ -28,10 +30,12 @@ export interface ExecutionFence {
 }
 
 interface QueueRow {
-  jobId: string; kind: string; state: string; seq: number;
-  enqueuedAt: number; startedAt: number | null; finishedAt: number | null;
-  source: string | null; currentStepId: string | null; timeoutRequestedAt: number | null;
-  capabilities: string | null; waiting: string | null;
+  jobId: string; kind: StoredJobKind; agentId: string | null; state: JobState; seq: number;
+  createdAt: number; enqueuedAt: number; startedAt: number | null; finishedAt: number | null;
+  cancelRequestedAt: number | null; timeoutRequestedAt: number | null;
+  source: 'conversation' | 'test' | null; currentStepId: string | null;
+  waiting: string | null; capabilities: string | null;
+  reason: string | null; error: string | null; progress: string | null;
 }
 
 // Pending alone is insufficient: a predecessor may still be running.
@@ -85,11 +89,19 @@ export class JobQueueRepository {
     });
   }
 
+  countManaged(): number {
+    return this.db.prepare(`SELECT count(*) FROM motor_jobs WHERE state IN ${managedStates}`).pluck().get() as number;
+  }
+
   listByScope(scopeKey: string, recent = 50) {
     if (!Number.isSafeInteger(recent) || recent < 0) throw new RangeError('Invalid history limit');
-    const rows = this.db.prepare(`SELECT j.job_id jobId,j.kind,j.state,j.seq,j.enqueued_at enqueuedAt,
-      j.started_at startedAt,j.finished_at finishedAt,j.timeout_requested_at timeoutRequestedAt,
+    const rows = this.db.prepare(`SELECT j.job_id jobId,j.kind,
+      CASE WHEN j.kind='agent-delegation' THEN json_extract(j.spec_json,'$.agentId') END agentId,
+      j.state,j.seq,j.created_at createdAt,COALESCE(j.enqueued_at,j.created_at) enqueuedAt,
+      j.started_at startedAt,j.finished_at finishedAt,j.cancel_requested_at cancelRequestedAt,
+      j.timeout_requested_at timeoutRequestedAt,
       j.waiting_json waiting,j.capabilities_json capabilities,
+      j.reason,j.error_json error,j.progress_json progress,
       (SELECT json_extract(p.source_json,'$.kind') FROM motor_job_plans p WHERE p.job_id=j.job_id) source,
       CASE WHEN j.state IN ${managedStates} THEN (${currentStep}) END currentStepId
       FROM motor_jobs j WHERE j.scope_key=? AND (j.finished_at IS NULL OR j.job_id IN
@@ -97,8 +109,31 @@ export class JobQueueRepository {
          ORDER BY finished_at DESC,rowid DESC LIMIT ?))
       ORDER BY j.finished_at IS NOT NULL,j.finished_at DESC,j.enqueued_at,j.created_at,j.rowid`)
       .all(scopeKey, scopeKey, recent) as QueueRow[];
-    return rows.map(row => ({ ...row, title: row.currentStepId ?? row.kind,
-      waiting: row.waiting ? JSON.parse(row.waiting) : undefined, capabilities: row.capabilities ? JSON.parse(row.capabilities) : undefined }));
+    return rows.map(row => {
+      const waiting = parseWaitingSnapshot(row.waiting);
+      const capabilities = row.capabilities ? (JSON.parse(row.capabilities) as UnitCapabilities) : undefined;
+      return {
+        jobId: row.jobId,
+        kind: row.kind,
+        ...(row.agentId === null ? {} : { agentId: row.agentId }),
+        state: row.state,
+        seq: row.seq,
+        createdAt: row.createdAt,
+        enqueuedAt: row.enqueuedAt,
+        ...(row.startedAt === null ? {} : { startedAt: row.startedAt }),
+        ...(row.finishedAt === null ? {} : { finishedAt: row.finishedAt }),
+        ...(row.cancelRequestedAt === null ? {} : { cancelRequestedAt: row.cancelRequestedAt }),
+        ...(row.timeoutRequestedAt === null ? {} : { timeoutRequestedAt: row.timeoutRequestedAt }),
+        ...(row.source === null ? {} : { source: row.source }),
+        ...(row.currentStepId === null ? {} : { currentStepId: row.currentStepId }),
+        title: row.currentStepId ?? row.kind,
+        ...(waiting === undefined ? {} : { waiting }),
+        ...(capabilities === undefined ? {} : { capabilities }),
+        ...(row.reason === null ? {} : { reason: row.reason }),
+        ...(row.error === null ? {} : { error: JSON.parse(row.error) as JobFailure }),
+        ...(row.progress === null ? {} : { progress: JSON.parse(row.progress) as JobProgress }),
+      };
+    });
   }
 
   listFencedResources(): ExecutionFence[] {

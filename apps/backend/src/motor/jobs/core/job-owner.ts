@@ -68,7 +68,13 @@ export class JobOwner {
           waiting_json=NULL,capabilities_json=NULL WHERE job_id=? AND owner_instance_id=? AND seq=?`)
           .run(this.identity.instanceId, row.job_id, row.owner_instance_id, row.seq);
         if (!claimed.changes) throw new JobError('JOB_STALE_VERSION', 'Queue ownership changed');
-        return jobSnapshot({ ...row, seq: row.seq + 1, owner_instance_id: this.identity.instanceId });
+        return jobSnapshot({
+          ...row,
+          seq: row.seq + 1,
+          owner_instance_id: this.identity.instanceId,
+          waiting_json: null,
+          capabilities_json: null,
+        });
       }
       const state = row.kind === DURABLE_JOB_KIND ? 'interrupted' : 'unknown';
       const finishedAt = state === 'unknown' ? now : null;
@@ -98,7 +104,16 @@ export class JobOwner {
         this.db.prepare("UPDATE motor_job_approvals SET status='invalidated', decided_at=? WHERE job_id=? AND status='pending'")
           .run(now, row.job_id);
       }
-      return jobSnapshot({ ...row, state, seq: row.seq + 1, finished_at: finishedAt, reason: recoveryReason });
+      return jobSnapshot({
+        ...row,
+        state,
+        seq: row.seq + 1,
+        owner_instance_id: this.identity.instanceId,
+        finished_at: finishedAt,
+        reason: recoveryReason,
+        waiting_json: null,
+        capabilities_json: null,
+      });
     });
   }
 }
