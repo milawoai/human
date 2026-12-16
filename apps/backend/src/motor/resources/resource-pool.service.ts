@@ -1,0 +1,211 @@
+import { Injectable } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
+import type { Acquisition, LeaseHolder, LeaseState, ResourceBusyInfo, ResourceLease, ResourceRequirement } from './resource.types';
+
+type Claim = { key: string; units: number; capacity: number };
+type Waiter = {
+  claim: Claim;
+  holder: LeaseHolder;
+  since: number;
+  finish: (lease?: ResourceLease, error?: unknown) => void;
+};
+
+function positive(value: number): number {
+  if (!Number.isSafeInteger(value) || value < 1) throw new RangeError('Invalid resource quantity');
+  return value;
+}
+
+@Injectable()
+export class MotorResourcePool {
+  private readonly capacities = new Map<string, number>();
+  private readonly held = new Map<string, Map<ResourceLease, { state: LeaseState }>>();
+  private readonly queues = new Map<string, Waiter[]>();
+  private readonly oldest = new Map<string, number>();
+  private readonly fenced = new Set<ResourceLease>();
+  private readonly fences = new Map<string, Map<string, ResourceLease>>();
+  private readonly listeners = new Set<(key: string) => void>();
+  interactiveStarvationThresholdMs = 15_000;
+
+  configureCapacity(key: string, capacity: number): void {
+    if (!key.trim()) throw new Error('Resource key required');
+    if ((this.queues.get(key) ?? []).some(w => w.claim.units > capacity)) {
+      throw new RangeError('Capacity below queued request');
+    }
+    this.capacities.set(key, positive(capacity));
+    this.wake(key);
+  }
+
+  private normalize(reqs: readonly ResourceRequirement[]): Claim[] {
+    const claims = new Map<string, Claim>();
+    for (const req of reqs) {
+      const key = req.key;
+      if (!key.trim()) throw new Error('Resource key required');
+      const prev = claims.get(key);
+      const capacity = this.capacities.get(key) ?? prev?.capacity ?? positive(req.defaultCapacity ?? 1);
+      const units = positive((prev?.units ?? 0) + positive(req.units ?? 1));
+      if (units > capacity) throw new RangeError('Request exceeds resource capacity');
+      claims.set(key, { key, capacity, units });
+    }
+    // A later caller cannot silently raise the limit established by another provider.
+    for (const { key, capacity } of claims.values()) {
+      if (!this.capacities.has(key)) this.capacities.set(key, capacity);
+    }
+    return [...claims.values()];
+  }
+
+  inspect(key: string): ResourceBusyInfo {
+    const info: ResourceBusyInfo = {
+      key, capacity: this.capacities.get(key) ?? 1, activeCount: 0, drainingCount: 0, holders: [],
+    };
+    for (const lease of this.held.get(key)?.keys() ?? []) {
+      const draining = lease.state === 'draining';
+      info[draining ? 'drainingCount' : 'activeCount'] += lease.units;
+      info.holders.push({ ...lease.holder, draining });
+    }
+    return info;
+  }
+
+  snapshot(): ResourceBusyInfo[] {
+    return [...this.held.keys()].map(key => this.inspect(key));
+  }
+
+  private fits({ key, units, capacity }: Claim): boolean {
+    let free = this.capacities.get(key) ?? capacity;
+    for (const lease of this.held.get(key)?.keys() ?? []) {
+      if (this.fenced.has(lease)) return false;
+      free -= lease.units;
+    }
+    return free >= units;
+  }
+
+  private grant(claim: Claim, holder: LeaseHolder, draining = false): ResourceLease {
+    const { key, units } = claim;
+
+    const record: { state: LeaseState } = { state: draining ? 'draining' : 'active' };
+    const lease = Object.freeze({
+      leaseId: randomUUID(), key, units, holder: Object.freeze({ ...holder }), acquiredAt: Date.now(),
+      get state() { return record.state; },
+    });
+    if (!this.held.has(key)) this.held.set(key, new Map());
+    this.held.get(key)!.set(lease, record);
+    return lease;
+  }
+
+  // Once a background request ages, only interactions already ahead of the cutoff can pass.
+  private protectedSince(key: string): number {
+    const since = this.oldest.get(key);
+    return since === undefined ? Infinity : since + this.interactiveStarvationThresholdMs;
+  }
+
+  tryAcquireAll(reqs: readonly ResourceRequirement[], holder: LeaseHolder): Acquisition {
+    if (holder.class !== 'background') throw new Error('Expected background holder');
+    const claims = this.normalize(reqs);
+    for (const claim of claims) {
+      const first = this.queues.get(claim.key)?.[0];
+      if (!this.fits(claim) || (first && first.since < this.protectedSince(claim.key))) {
+        return { ok: false, blockedBy: this.inspect(claim.key) };
+      }
+    }
+    // No await or callbacks between the capacity check and grant.
+    return { ok: true, leases: claims.map(c => this.grant(c, holder)) };
+  }
+
+  reportBackgroundWaiter(key: string, since: number | undefined): void {
+    if (since === undefined) this.oldest.delete(key);
+    else this.oldest.set(key, since);
+    this.pump(key);
+  }
+
+  async acquireInteractive(req: ResourceRequirement, holder: LeaseHolder,
+    { timeoutMs, signal }: { timeoutMs: number; signal?: AbortSignal }): Promise<ResourceLease> {
+    if (holder.class !== 'interactive') throw new Error('Expected interactive holder');
+    signal?.throwIfAborted();
+    const [claim] = this.normalize([req]);
+    const { key } = claim;
+    const since = Date.now();
+    if (!this.queues.has(key) && since < this.protectedSince(key) && this.fits(claim)) {
+      return this.grant(claim, holder);
+    }
+    if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2147483647) {
+      throw new Error('RESOURCE_WAIT_TIMEOUT');
+    }
+    return new Promise<ResourceLease>((resolve, reject) => {
+      const queue = this.queues.get(key) ?? [];
+      this.queues.set(key, queue);
+      const abort = () => waiter.finish(undefined, signal?.reason);
+      const timer = setTimeout(() => waiter.finish(undefined, new Error('RESOURCE_WAIT_TIMEOUT')), timeoutMs);
+      const waiter: Waiter = {
+        claim, holder: { ...holder }, since,
+        finish: (lease, error) => {
+          clearTimeout(timer);
+          signal?.removeEventListener('abort', abort);
+          queue.splice(queue.indexOf(waiter), 1);
+          if (!queue.length) this.queues.delete(key);
+          if (lease) resolve(lease);
+          else {
+            reject(error);
+            this.wake(key);
+          }
+        },
+      };
+      queue.push(waiter);
+      signal?.addEventListener('abort', abort, { once: true });
+    });
+  }
+
+  private pump(key: string): void {
+    const queue = this.queues.get(key);
+    while (queue?.length) {
+      const head = queue[0];
+      if (head.since >= this.protectedSince(key) || !this.fits(head.claim)) break;
+      head.finish(this.grant(head.claim, head.holder));
+    }
+  }
+
+  onReleased(listener: (key: string) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  private wake(key: string): void {
+    this.pump(key);
+    for (const listener of this.listeners) listener(key);
+  }
+
+  owns(lease: ResourceLease): boolean {
+    return this.held.get(lease.key)?.get(lease)?.state === 'active';
+  }
+
+  markDraining(lease: ResourceLease): void {
+    const record = this.held.get(lease.key)?.get(lease);
+    if (record) record.state = 'draining';
+  }
+
+  release(lease: ResourceLease): void {
+    const leases = this.held.get(lease.key);
+    const record = leases?.get(lease);
+    if (!leases || !record) return;
+    record.state = 'released';
+    leases.delete(lease);
+    if (!leases.size) this.held.delete(lease.key);
+    this.wake(lease.key);
+  }
+
+  installFence(fenceId: string, key: string, label: string): void {
+    const group = this.fences.get(fenceId) ?? new Map<string, ResourceLease>();
+    if (group.has(key)) return;
+    const capacity = this.capacities.get(key) ?? 1;
+    group.set(key, this.grant({ key, units: capacity, capacity }, { class: 'background', ownerId: fenceId, label }, true));
+    this.fenced.add(group.get(key)!);
+    this.fences.set(fenceId, group);
+  }
+
+  clearFence(fenceId: string): void {
+    const group = this.fences.get(fenceId);
+    this.fences.delete(fenceId);
+    for (const lease of group?.values() ?? []) {
+      this.fenced.delete(lease);
+      this.release(lease);
+    }
+  }
+}

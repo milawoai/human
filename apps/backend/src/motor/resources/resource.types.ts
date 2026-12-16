@@ -1,0 +1,33 @@
+export type ResourceKey = string;
+export type LeasePriorityClass = 'interactive' | 'background';
+export type LeaseState = 'active' | 'draining' | 'released';
+
+export interface ResourceRequirement {
+  key: ResourceKey;
+  units?: number;
+  defaultCapacity?: number;
+}
+export interface LeaseHolder {
+  class: LeasePriorityClass;
+  ownerId: string;
+  label: string;
+  stepId?: string;
+}
+export interface ResourceLease {
+  readonly leaseId: string;
+  readonly key: ResourceKey;
+  readonly units: number;
+  readonly holder: Readonly<LeaseHolder>;
+  readonly acquiredAt: number;
+  readonly state: LeaseState;
+}
+export interface ResourceBusyInfo {
+  key: ResourceKey;
+  capacity: number;
+  activeCount: number;
+  drainingCount: number;
+  holders: Array<LeaseHolder & { draining: boolean }>;
+}
+export type Acquisition =
+  | { ok: true; leases: ResourceLease[] }
+  | { ok: false; blockedBy: ResourceBusyInfo };

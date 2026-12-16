@@ -98,6 +98,7 @@
         ],
         "evidence": [
           "apps/backend/src/motor/jobs/neural/job-handler.ts",
+          "apps/backend/src/motor/resources/resource-pool.service.ts",
           "apps/backend/src/brain/agent/worker/pi-workspace-executor.ts",
           "apps/body/src/renderer/src/pages/chat-panel/index.vue"
         ],
@@ -108,7 +109,7 @@
           "topic:motor.job.cancel",
           "event:motor.job.changed"
         ],
-        "expansion": "把 Job 生命周期与工具参数分开，复用任务卡并提供统一历史。"
+        "expansion": "资源池已通过独立测试。当前派发仍为单槽，后续接入统一调度与队列视图。"
       },
       "user": {
         "summary": "任务受理后可以用同一个 ID 查状态、取消和取结果。",

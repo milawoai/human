@@ -3,6 +3,7 @@
  *
  * 管理 Motor Tool Runner 的所有组件依赖
  */
+import { MotorResourcesModule } from '../resources/motor-resources.module';
 import { Module } from '@nestjs/common';
 import { MotorToolRunnerService } from './motor-tool-runner.service';
 import { ToolRegistry } from './core/tool-registry';
@@ -16,7 +17,7 @@ import { PiCodingProvider } from './providers/pi-coding-provider';
 import { SystemSessionProvider } from './providers/system-session-provider';
 
 @Module({
-  imports: [NeuralModule],
+  imports: [MotorResourcesModule, NeuralModule],
   controllers: [TtsCacheController],
   providers: [
     MotorToolRunnerService,
