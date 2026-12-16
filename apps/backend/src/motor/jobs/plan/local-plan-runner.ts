@@ -1,3 +1,4 @@
+import { isManagedState } from '../persistence/job-queue.repository';
 import { PlanTools, StepFailure } from './plan-tools';
 import { setImmediate as yieldExecution } from 'node:timers/promises';
 import { JobError } from '../jobs.errors';
@@ -100,7 +101,7 @@ export class LocalPlanRunner {
 
   result(scope: string, id: string) {
     const { plan: _plan, ...job } = this.store.read(scope, id);
-    if (job.state === 'accepted' || job.state === 'running') {
+    if (isManagedState(job.state)) {
       throw new JobError('JOB_RESULT_NOT_READY', 'Plan Job has not settled');
     }
     return { schemaVersion: 1, ...job };

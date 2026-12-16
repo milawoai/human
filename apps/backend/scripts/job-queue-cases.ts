@@ -15,6 +15,7 @@ import { jobDatabase } from '../src/motor/jobs/persistence/job-database';
 import { JobQueueRepository } from '../src/motor/jobs/persistence/job-queue.repository';
 import { JobRepository } from '../src/motor/jobs/persistence/job.repository';
 import { planSchema, runtimeSql, initializeJobSchema } from '../src/motor/jobs/persistence/job-schema';
+import { LocalPlanRunner } from '../src/motor/jobs/plan/local-plan-runner';
 import { PlanStore } from '../src/motor/jobs/plan/plan-store';
 import { MotorResourcePool } from '../src/motor/resources/resource-pool.service';
 
@@ -134,7 +135,7 @@ export async function queueCases(directory: string) {
   ])).digest('hex');
   try {
     await crashBetweenSteps(directory, scope);
-    for (const scenario of ['first', 'inflight', 'unavailable', 'capacity', 'legacy']) {
+    for (const scenario of ['first', 'inflight', 'unavailable', 'capacity', 'legacy', 'continued']) {
       const source = new DataSource({ type: 'better-sqlite3', database: join(directory, scenario + '.db') });
       await source.initialize();
       const db = jobDatabase(source);
@@ -147,6 +148,20 @@ export async function queueCases(directory: string) {
         new JobOwner(source, identity).acquire();
         const store = new PlanStore(db, 'old', 5000, 2);
         const queue = new JobQueueRepository(db);
+        if (scenario === 'continued') {
+          const { job } = old.submit(scope, { kind: 'pi-workspace-durable', idempotencyKey: 'resume', spec: {
+            workspaceId: 'test', cwd: '.', prompt: 'hello',
+          } }, 10);
+          old.transition(scope, job.jobId, 1, { type: 'dispatch' }, 11);
+          old.transition(scope, job.jobId, 2, { type: 'interrupt', reason: 'pause' }, 12);
+          old.transition(scope, job.jobId, 3, { type: 'continue' }, 13);
+          assert(queue.isDispatchable(job.jobId));
+          assert(!queue.canRecoverPending(job.jobId));
+          const [recovered] = new JobOwner(source, runtimeIdentity, () => 'dead').acquire();
+          assert.equal(recovered.state, 'interrupted');
+          assert.deepEqual(queue.listDispatchableCandidates(), []);
+          continue;
+        }
         if (scenario === 'legacy') {
           const { job } = old.submit(scope, { kind: 'pi-workspace', idempotencyKey: 'old', spec: {
             workspaceId: 'test', cwd: '.', prompt: 'hello',
@@ -166,6 +181,9 @@ export async function queueCases(directory: string) {
             workspaceId: 'test', cwd: '.', prompt: 'hello',
           } };
           const legacy = old.submit('different', input, 9);
+          const [entry] = queue.listByScope(scope);
+          assert.equal(entry.waiting, undefined);
+          assert.equal(entry.capabilities, undefined);
           assert.equal(submit(store, scope), id);
           assert(old.submit('different', input, 11).reused);
           assert.throws(() => submit(store, scope, 'third'), { code: 'JOB_QUEUE_FULL' });
@@ -177,6 +195,11 @@ export async function queueCases(directory: string) {
         if (scenario === 'inflight') {
           store.beginStep(scope, id, 1, 11, { resourceKeys: ['X','Y'] });
           assert.equal(queue.listDispatchableCandidates().length, 0);
+          const runner = new LocalPlanRunner(store, () => assert.fail());
+          for (const state of ['cancelling', 'awaiting_approval', 'timing_out']) {
+            db.prepare('UPDATE motor_jobs SET state=?').run(state);
+            assert.throws(() => runner.result(scope, id), { code: 'JOB_RESULT_NOT_READY' });
+          }
           db.exec("UPDATE motor_jobs SET state='timing_out'; UPDATE motor_job_plan_steps SET state='timing_out' WHERE position=0");
         }
         if (scenario === 'unavailable') db.exec("UPDATE motor_job_plans SET plan_json=replace(plan_json,'text.count','missing')");

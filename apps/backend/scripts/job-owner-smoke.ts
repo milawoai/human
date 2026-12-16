@@ -53,7 +53,8 @@ async function main() {
     assert.equal(jobs.submit('s', { idempotencyKey: 'old', kind: 'pi-workspace', spec: { prompt: 'read', workspaceId: 'fixture-workspace', cwd: '.' } }, 20).reused, true);
     assert.throws(() => old.transition('s', submitted.job.jobId, 4, { type: 'cancel' }, Date.now()), JobError);
     const newJob = jobs.submit('s', { idempotencyKey: 'new', kind: 'pi-workspace', spec: { prompt: 'read', workspaceId: 'fixture-workspace', cwd: '.' } }, Date.now());
-    next.markUncertain('shutdown wait expired'); next.release();
+    assert.deepEqual(next.markUncertain('shutdown wait expired'), [], 'unchanged queued jobs emit no shutdown event');
+    next.release();
     assert.equal(jobs.get('s', newJob.job.jobId).state, 'accepted');
     assert.throws(() => jobs.submit('s', { idempotencyKey: 'other', kind: 'pi-workspace', spec: { prompt: 'read', workspaceId: 'fixture-workspace', cwd: '.' } }, Date.now()), JobError);
     console.log('Job owner: PASS live/uncertain host rejection, killed host recovery, stale owner fencing and shutdown uncertainty');

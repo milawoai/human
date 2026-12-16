@@ -4,7 +4,9 @@ import { insertJobResult } from './job-result';
 import { assertJobOwner } from './job-owner-row';
 import { jobTransaction } from './job-database';
 
-export const managedStates = "('accepted','running','awaiting_approval','cancelling','timing_out')";
+const managed = new Set(['accepted', 'running', 'awaiting_approval', 'cancelling', 'timing_out']);
+export const managedStates = `('${[...managed].join("','")}')`;
+export function isManagedState(state: string): boolean { return managed.has(state); }
 
 // Until the scheduler owns dispatch, production callers retain the software single-slot limit.
 export function admissionLimit(db: Database, max?: number): boolean | 'full' {
@@ -35,7 +37,7 @@ interface QueueRow {
 const currentStep = `SELECT s.step_id FROM motor_job_plan_steps s WHERE s.job_id=j.job_id
   AND s.state <> 'succeeded' ORDER BY s.position LIMIT 1`;
 const eligible = `j.execution_fenced=0 AND j.cancel_requested_at IS NULL AND j.fence_json IS NULL AND (
-  (j.kind <> 'execution-plan' AND j.state='accepted') OR
+  (j.kind <> 'execution-plan' AND j.state='accepted' AND (j.started_at IS NULL OR j.kind='pi-workspace-durable')) OR
   (j.kind='execution-plan' AND j.state IN ('accepted','running')
     AND EXISTS (SELECT 1 FROM motor_job_plan_steps p WHERE p.job_id=j.job_id
       AND p.state='pending' AND p.step_id=(${currentStep}))
@@ -49,6 +51,12 @@ export class JobQueueRepository {
 
   isDispatchable(jobId: string): boolean {
     return !!this.db.prepare(`SELECT 1 FROM motor_jobs j WHERE j.job_id=? AND ${eligible}`).get(jobId);
+  }
+
+  /** A continued Durable run is authorized only in the live host; takeover must reconcile it again. */
+  canRecoverPending(jobId: string): boolean {
+    return !!this.db.prepare(`SELECT 1 FROM motor_jobs j WHERE j.job_id=? AND ${eligible}
+      AND (j.kind='execution-plan' OR j.started_at IS NULL)`).get(jobId);
   }
 
   listDispatchableCandidates() {
@@ -72,7 +80,7 @@ export class JobQueueRepository {
       ORDER BY j.finished_at IS NOT NULL,j.finished_at DESC,j.enqueued_at,j.created_at,j.rowid`)
       .all(scopeKey, scopeKey, recent) as QueueRow[];
     return rows.map(row => ({ ...row, title: row.currentStepId ?? row.kind,
-      waiting: row.waiting && JSON.parse(row.waiting), capabilities: row.capabilities && JSON.parse(row.capabilities) }));
+      waiting: row.waiting ? JSON.parse(row.waiting) : undefined, capabilities: row.capabilities ? JSON.parse(row.capabilities) : undefined }));
   }
 
   listFencedResources(): ExecutionFence[] {

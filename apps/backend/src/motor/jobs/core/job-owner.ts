@@ -59,11 +59,11 @@ export class JobOwner {
 
   private uncertain(rows: JobRow[], reason: string, takeover = false): JobSnapshot[] {
     const queue = new JobQueueRepository(this.db);
-    return rows.filter(row => takeover || row.kind !== DURABLE_JOB_KIND).map(row => {
+    return rows.filter(row => takeover || row.kind !== DURABLE_JOB_KIND).flatMap<JobSnapshot>(row => {
       const now = Date.now();
       const plan = String(row.kind) === 'execution-plan';
-      if ((plan || row.started_at === null) && queue.isDispatchable(row.job_id)) {
-        if (!takeover) return jobSnapshot(row);
+      if (queue.canRecoverPending(row.job_id)) {
+        if (!takeover) return [];
         const claimed = this.db.prepare(`UPDATE motor_jobs SET owner_instance_id=?,seq=seq+1,
           waiting_json=NULL,capabilities_json=NULL WHERE job_id=? AND owner_instance_id=? AND seq=?`)
           .run(this.identity.instanceId, row.job_id, row.owner_instance_id, row.seq);
