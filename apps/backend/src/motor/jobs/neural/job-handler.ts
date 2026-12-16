@@ -1,7 +1,7 @@
 import { Injectable, OnModuleInit } from '@nestjs/common';
 import { TOPIC } from 'neural-topics';
 import { NeuralCoreService } from '../../../neural/neural-core/neural-core.service';
-import { NeuralHttpService } from '../../../neural/neural-http/neural-http.service';
+import { NeuralHttpService, type InternalCommandContext } from '../../../neural/neural-http/neural-http.service';
 import type { BusMessage, Capability } from '../../../neural/interfaces';
 import { JobsHostService } from '../core/jobs-host.service';
 import { JobError } from '../jobs.errors';
@@ -9,15 +9,10 @@ import type { JobSnapshot } from '../jobs.types';
 import { JOB_ACTOR } from './job-events';
 
 const queryTopics = [TOPIC.MOTOR_JOB_GET, TOPIC.MOTOR_JOB_QUEUE_GET, TOPIC.MOTOR_JOB_RESULT] as const;
-const TRUSTED_QUEUE_RUNTIMES = new Set(['nest', 'electron']);
-const TRUSTED_QUEUE_SYSTEMS = new Set(['neural', 'brain', 'body', 'motor']);
 
-function assertQueueCaller(source: BusMessage['source'] | undefined): void {
-  if (!source || typeof source !== 'object'
-    || typeof source.actorId !== 'string' || !source.actorId.trim()
-    || !TRUSTED_QUEUE_RUNTIMES.has(source.runtime)
-    || !TRUSTED_QUEUE_SYSTEMS.has(source.system)) {
-    throw new JobError('JOB_SCOPE_MISMATCH', 'Untrusted queue query caller');
+function assertVerifiedQueueCaller(context?: InternalCommandContext): void {
+  if (!context?.trustedHost) {
+    throw new JobError('JOB_SCOPE_MISMATCH', 'Queue query requires verified host or in-process caller');
   }
 }
 const topics = [
@@ -58,7 +53,7 @@ export class JobHandler implements OnModuleInit {
     this.http.registerCommandHandler(this);
   }
   canHandle(topic: string): boolean { return topics.includes(topic as typeof topics[number]); }
-  async handleCommand(message: BusMessage) {
+  async handleCommand(message: BusMessage, context?: InternalCommandContext) {
     try {
       if (!this.canHandle(message.topic)) throw new JobError('JOB_INVALID_INPUT', 'Unsupported Job topic');
       const query = (queryTopics as readonly string[]).includes(message.topic);
@@ -70,7 +65,7 @@ export class JobHandler implements OnModuleInit {
           state: result.job.state, seq: result.job.seq, reused: result.reused } };
       }
       if (message.topic === TOPIC.MOTOR_JOB_QUEUE_GET) {
-        assertQueueCaller(message.source);
+        assertVerifiedQueueCaller(context);
         const raw = message.payload;
         if (raw !== undefined) {
           if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Object.keys(raw).some(key => key !== 'recent')) {

@@ -3,7 +3,9 @@ import { randomBytes } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { io } from 'socket.io-client';
 import { JobsHostService } from '../src/motor/jobs/core/jobs-host.service';
+import { JobHandler } from '../src/motor/jobs/neural/job-handler';
 import { MotorResourcePool } from '../src/motor/resources/resource-pool.service';
+import { NeuralHttpService } from '../src/neural/neural-http/neural-http.service';
 import { RuntimeService } from '../src/runtime/runtime.service';
 import { runtimeIdentity } from '../src/runtime/identity';
 import { jobHttpFixture, pollJob } from './job-http-fixture';
@@ -116,24 +118,38 @@ export async function verifyJobControlPlane(
     });
     assert.equal(missingCancel.body.code, 'JOB_NOT_FOUND');
 
-    // 2. Neural motor.job.queue.get validation & caller authorization
-    const triggerWithSource = async (source: unknown, payload: unknown = {}) => {
+    // 2. Neural motor.job.queue.get server-verified caller auth & input validation
+    const triggerQueueHttp = async (payload: unknown = {}, headers: Record<string, string> = {}, source?: unknown) => {
       const response = await fetch(`${f.baseUrl}/neural/trigger`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ kind: 'query', topic: 'motor.job.queue.get', payload, source }),
+        headers: { 'content-type': 'application/json', ...headers },
+        body: JSON.stringify({ kind: 'query', topic: 'motor.job.queue.get', payload, ...(source === undefined ? {} : { source }) }),
         signal: AbortSignal.timeout(5000),
       });
       return response.json() as Promise<any>;
     };
+    const neuralHttp = f.app.get(NeuralHttpService);
+    const jobHandler = f.app.get(JobHandler);
+    // Unauthenticated external HTTP must be rejected regardless of omitted or spoofed body.source
+    assert.equal((await f.trigger('motor.job.queue.get', {}, 'query')).code, 'JOB_SCOPE_MISMATCH');
+    assert.equal((await triggerQueueHttp({}, {}, { actorId: 'body-panel', runtime: 'electron', system: 'body' })).code, 'JOB_SCOPE_MISMATCH');
+    assert.equal((await triggerQueueHttp({}, {}, { actorId: 'neural-http', runtime: 'nest', system: 'neural' })).code, 'JOB_SCOPE_MISMATCH');
+    assert.equal((await triggerQueueHttp({}, { 'x-human-owner-token': 'wrong' }, { actorId: 'body-panel', runtime: 'electron', system: 'body' })).code, 'JOB_SCOPE_MISMATCH');
+    assert.equal((await triggerQueueHttp({}, { ...authHeaders, origin: 'http://evil.example' })).code, 'JOB_SCOPE_MISMATCH');
+    // Direct handler call without server-verified context must also fail closed
+    assert.equal((await jobHandler.handleCommand({
+      id: 'direct-unverified', kind: 'query', topic: 'motor.job.queue.get',
+      source: { actorId: 'body-panel', runtime: 'electron', system: 'body' }, timestamp: Date.now(), payload: {},
+    })).code, 'JOB_SCOPE_MISMATCH');
+    // Verified callers (owner-authenticated HTTP or in-process Nest) succeed and still enforce input validation
     assert.equal((await f.trigger('motor.job.queue.get', {}, 'command')).success, false);
-    assert.equal((await f.trigger('motor.job.queue.get', { scopeKey: 'spoof' }, 'query')).code, 'JOB_INVALID_INPUT');
-    assert.equal((await f.trigger('motor.job.queue.get', { recent: -1 }, 'query')).code, 'JOB_INVALID_INPUT');
-    assert.equal((await f.trigger('motor.job.queue.get', { recent: 51 }, 'query')).code, 'JOB_INVALID_INPUT');
-    assert.equal((await triggerWithSource({ actorId: 'py-worker', runtime: 'python', system: 'sensory' })).code, 'JOB_SCOPE_MISMATCH');
-    assert.equal((await triggerWithSource({ actorId: 'ext', runtime: 'nest', system: 'external' })).code, 'JOB_SCOPE_MISMATCH');
-    assert.equal((await triggerWithSource({ actorId: '   ', runtime: 'electron', system: 'body' })).code, 'JOB_SCOPE_MISMATCH');
-    assert.equal((await triggerWithSource({ actorId: 'body-panel', runtime: 'electron', system: 'body' })).success, true);
+    assert.equal((await triggerQueueHttp({ scopeKey: 'spoof' }, authHeaders)).code, 'JOB_INVALID_INPUT');
+    assert.equal((await triggerQueueHttp({ recent: -1 }, authHeaders)).code, 'JOB_INVALID_INPUT');
+    assert.equal((await triggerQueueHttp({ recent: 51 }, authHeaders)).code, 'JOB_INVALID_INPUT');
+    assert.equal((await triggerQueueHttp({}, authHeaders)).success, true);
+    const inProcessQueueRes = await neuralHttp.trigger({ kind: 'query', topic: 'motor.job.queue.get', payload: {} });
+    assert.equal(inProcessQueueRes.success, true, JSON.stringify(inProcessQueueRes));
+    assertNeuralWhitelistedQueue(inProcessQueueRes.data);
 
     // 3. Submit Plan A (non-cancellable in-flight) + Plan B (queued behind Plan A), check HTTP cancel & snapshots
     const planASubmit = await httpJson(`${f.baseUrl}/runtime/plan-jobs`, {
@@ -188,7 +204,7 @@ export async function verifyJobControlPlane(
 
     const planBStatus = (await httpJson(`${f.baseUrl}/runtime/plan-jobs/${planBId}`, { headers: authHeaders })).body.data;
     const httpQueue = (await httpJson(`${f.baseUrl}/runtime/jobs/queue`, { headers: authHeaders })).body.data;
-    const neuralQueueRes = await f.trigger('motor.job.queue.get', {}, 'query');
+    const neuralQueueRes = await triggerQueueHttp({}, authHeaders);
     assert.equal(neuralQueueRes.success, true, JSON.stringify(neuralQueueRes));
     const neuralQueue = neuralQueueRes.data;
 
@@ -285,7 +301,7 @@ export async function verifyJobControlPlane(
     const legacyGet = (await f.trigger('motor.job.get', { jobId: queuedLegacy.data.jobId })).data;
     const legacyQueueItem = (await httpJson(`${f.baseUrl}/runtime/jobs/queue`, { headers: authHeaders }))
       .body.data.jobs.find((j: any) => j.jobId === queuedLegacy.data.jobId);
-    const legacyNeuralItem = (await f.trigger('motor.job.queue.get', {}, 'query'))
+    const legacyNeuralItem = (await triggerQueueHttp({}, authHeaders))
       .data.jobs.find((j: any) => j.jobId === queuedLegacy.data.jobId);
     assert.deepEqual(legacyQueueItem.waiting, legacyGet.waiting);
     assert.deepEqual(legacyNeuralItem.waiting, legacyGet.waiting);
@@ -413,7 +429,8 @@ export async function verifyPlanTimeoutAndResourceQueue() {
       );
 
       const multiStatus = (await httpJson(`${f.baseUrl}/runtime/plan-jobs/${multi}`, { headers: authHeaders })).body.data;
-      const neuralQueueRes = (await f.trigger('motor.job.queue.get', {}, 'query')).data;
+      const neuralHttp = f.app.get(NeuralHttpService);
+      const neuralQueueRes = (await neuralHttp.trigger({ kind: 'query', topic: 'motor.job.queue.get', payload: {} })).data;
       assertNeuralWhitelistedQueue(neuralQueueRes);
       const multiQueue = neuralQueueRes.jobs.find((j: any) => j.jobId === multi);
       assert.equal(multiStatus.currentStepId, 'step2');
@@ -474,7 +491,7 @@ export async function verifyPlanTimeoutAndResourceQueue() {
       await waitUntil(async () => (await httpJson(`${f.baseUrl}/runtime/plan-jobs/${slow}`, { headers: authHeaders })).body.data.state === 'unknown');
       const slowStatus = (await httpJson(`${f.baseUrl}/runtime/plan-jobs/${slow}`, { headers: authHeaders })).body.data;
       const queueAfter = (await httpJson(`${f.baseUrl}/runtime/jobs/queue`, { headers: authHeaders })).body.data;
-      const neuralQueueAfter = (await f.trigger('motor.job.queue.get', {}, 'query')).data;
+      const neuralQueueAfter = (await neuralHttp.trigger({ kind: 'query', topic: 'motor.job.queue.get', payload: {} })).data;
       assertNeuralWhitelistedQueue(neuralQueueAfter);
       const slowQueue = queueAfter.jobs.find((j: any) => j.jobId === slow);
       const slowNeural = neuralQueueAfter.jobs.find((j: any) => j.jobId === slow);

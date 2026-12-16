@@ -138,6 +138,50 @@ async function main() {
     ['acquired', 'interactive_waiting', 'draining', 'drained', 'acquired', 'released', 'fenced', 'fence_cleared'],
   );
 
+  // Re-entrant observer during multi-key acquire must never observe partial grants or over-allocate.
+  let armed = false;
+  let stealAttempts = 0;
+  const reentrancyFailures: string[] = [];
+  const stopReentrancy = pool.onChanged(event => {
+    if (!armed || event.key !== 'A1' || event.reason !== 'acquired') return;
+    stealAttempts++;
+    const stolen = pool.tryAcquireAll([{ key: 'A2' }], bg);
+    if (stolen.ok) {
+      reentrancyFailures.push('re-entrant tryAcquireAll stole A2 before A1+A2 grant finished');
+      for (const lease of stolen.leases) pool.release(lease);
+    }
+    if (pool.inspect('A2').activeCount !== 1) {
+      reentrancyFailures.push(`expected A2 activeCount=1, got ${pool.inspect('A2').activeCount}`);
+    }
+  });
+  armed = true;
+  const bgPair = take({ key: 'A1' }, { key: 'A2' });
+  armed = false;
+  assert.equal(pool.inspect('A1').activeCount, 1);
+  assert.equal(pool.inspect('A2').activeCount, 1);
+  for (const lease of bgPair) pool.release(lease);
+
+  armed = true;
+  const fgImmediate = await pool.acquireInteractiveAll([{ key: 'A1' }, { key: 'A2' }], fg, { timeoutMs: 0 });
+  armed = false;
+  assert.equal(pool.inspect('A1').activeCount, 1);
+  assert.equal(pool.inspect('A2').activeCount, 1);
+  for (const lease of fgImmediate) pool.release(lease);
+
+  const [holdA1] = take({ key: 'A1' });
+  const fgQueued = pool.acquireInteractiveAll([{ key: 'A1' }, { key: 'A2' }], fg, { timeoutMs: 500 });
+  armed = true;
+  pool.release(holdA1);
+  const fgGranted = await fgQueued;
+  armed = false;
+  assert.equal(pool.inspect('A1').activeCount, 1);
+  assert.equal(pool.inspect('A2').activeCount, 1);
+  for (const lease of fgGranted) pool.release(lease);
+  stopReentrancy();
+  assert.deepEqual(reentrancyFailures, []);
+  assert.equal(stealAttempts, 3);
+  assert.deepEqual(pool.snapshot(), []);
+
   await toolLeaseCases();
   await schedulerCases();
   console.log('Job resources smoke passed');

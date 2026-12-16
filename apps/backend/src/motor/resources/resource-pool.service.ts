@@ -98,7 +98,7 @@ export class MotorResourcePool {
     return free >= units;
   }
 
-  private grant(claim: Claim, holder: LeaseHolder, draining = false, notify = true): ResourceLease {
+  private grant(claim: Claim, holder: LeaseHolder, draining = false): ResourceLease {
     const { key, units } = claim;
 
     const record: { state: LeaseState } = { state: draining ? 'draining' : 'active' };
@@ -108,8 +108,14 @@ export class MotorResourcePool {
     });
     if (!this.held.has(key)) this.held.set(key, new Map());
     this.held.get(key)!.set(lease, record);
-    if (notify) this.notifyChange(key, 'acquired');
     return lease;
+  }
+
+  private grantAll(claims: readonly Claim[], holder: LeaseHolder): ResourceLease[] {
+    // Complete every lease grant before invoking any observer callback to preserve multi-key atomicity.
+    const leases = claims.map(c => this.grant(c, holder));
+    for (const lease of leases) this.notifyChange(lease.key, 'acquired');
+    return leases;
   }
 
   // Once a background request ages, only interactions already ahead of the cutoff can pass.
@@ -128,7 +134,7 @@ export class MotorResourcePool {
       }
     }
     // No await or callbacks between the capacity check and grant.
-    return { ok: true, leases: claims.map(c => this.grant(c, holder)) };
+    return { ok: true, leases: this.grantAll(claims, holder) };
   }
 
   /** One complete scheduler scan. Only actual blockers count, never all requested keys. */
@@ -161,7 +167,7 @@ export class MotorResourcePool {
     const claims = this.normalize(reqs);
     const since = Date.now();
     if (claims.every(c => !this.queues.has(c.key) && since < this.protectedSince(c.key) && this.fits(c))) {
-      return claims.map(c => this.grant(c, holder));
+      return this.grantAll(claims, holder);
     }
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2147483647) {
       throw new Error('RESOURCE_WAIT_TIMEOUT');
@@ -200,11 +206,11 @@ export class MotorResourcePool {
     }
   }
 
-  private enqueue(waiter: Waiter, key: string) {
+  private enqueue(waiter: Waiter, key: string, notify = true) {
     const queue = this.queues.get(key) ?? [];
     queue.push(waiter);
     this.queues.set(key, queue);
-    this.notifyChange(key, 'interactive_waiting');
+    if (notify) this.notifyChange(key, 'interactive_waiting');
   }
 
   private dequeue(waiter: Waiter, notify = true): string | undefined {
@@ -227,11 +233,15 @@ export class MotorResourcePool {
       if (blocked === key) break;
       if (blocked) {
         // Move the waiter, never reserve a partial set while waiting on another key.
-        this.dequeue(head);
-        this.enqueue(head, blocked);
+        this.dequeue(head, false);
+        this.enqueue(head, blocked, false);
+        this.notifyChange(key, 'interactive_waiting');
+        this.notifyChange(blocked, 'interactive_waiting');
       } else {
         this.dequeue(head, false);
-        head.finish(head.claims.map(c => this.grant(c, head.holder)));
+        const leases = head.claims.map(c => this.grant(c, head.holder));
+        head.finish(leases);
+        for (const lease of leases) this.notifyChange(lease.key, 'acquired');
       }
     }
   }
@@ -288,19 +298,21 @@ export class MotorResourcePool {
     }
   }
 
-  release(lease: ResourceLease): void {
-    this.releaseInternal(lease);
-  }
-
-  private releaseInternal(lease: ResourceLease, explicitReason?: ResourcePoolChangeReason): void {
+  private detachLease(lease: ResourceLease): boolean | undefined {
     const leases = this.held.get(lease.key);
     const record = leases?.get(lease);
-    if (!leases || !record) return;
+    if (!leases || !record) return undefined;
     const wasDraining = record.state === 'draining';
     record.state = 'released';
     leases.delete(lease);
     if (!leases.size) this.held.delete(lease.key);
-    this.notifyChange(lease.key, explicitReason ?? (wasDraining ? 'drained' : 'released'));
+    return wasDraining;
+  }
+
+  release(lease: ResourceLease): void {
+    const wasDraining = this.detachLease(lease);
+    if (wasDraining === undefined) return;
+    this.notifyChange(lease.key, wasDraining ? 'drained' : 'released');
     this.wake(lease.key);
   }
 
@@ -308,7 +320,7 @@ export class MotorResourcePool {
     const group = this.fences.get(fenceId) ?? new Map<string, ResourceLease>();
     if (group.has(key)) return;
     const capacity = this.capacities.get(key) ?? 1;
-    const lease = this.grant({ key, units: capacity, capacity }, { class: 'background', ownerId: fenceId, label }, true, false);
+    const lease = this.grant({ key, units: capacity, capacity }, { class: 'background', ownerId: fenceId, label }, true);
     group.set(key, lease);
     this.fenced.add(lease);
     this.fences.set(fenceId, group);
@@ -317,10 +329,16 @@ export class MotorResourcePool {
 
   clearFence(fenceId: string): void {
     const group = this.fences.get(fenceId);
+    if (!group) return;
     this.fences.delete(fenceId);
-    for (const lease of group?.values() ?? []) {
+    const clearedKeys: string[] = [];
+    for (const lease of group.values()) {
       this.fenced.delete(lease);
-      this.releaseInternal(lease, 'fence_cleared');
+      if (this.detachLease(lease) !== undefined) clearedKeys.push(lease.key);
+    }
+    for (const key of clearedKeys) {
+      this.notifyChange(key, 'fence_cleared');
+      this.wake(key);
     }
   }
 }

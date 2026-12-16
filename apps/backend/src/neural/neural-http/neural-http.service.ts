@@ -7,12 +7,23 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import axios from 'axios';
+import type { Request } from 'express';
+import { isOwnerHttpRequest } from '../../runtime/owner-request';
+import { RuntimeService } from '../../runtime/runtime.service';
 import type { BusMessage, MessageKind } from '../interfaces';
 import { NeuralCoreService } from '../neural-core/neural-core.service';
 import { NeuralWsGateway } from '../neural-ws/neural-ws.gateway';
 import { payloadLogSummary } from './payload-log';
 
 const PYTHON_SERVICE_URL = process.env.HUMAN_PYTHON_URL ?? 'http://127.0.0.1:12003';
+
+/**
+ * 服务端根据真实传输与宿主鉴权确定的调用上下文；永不从外部请求体 source 派生。
+ */
+export interface InternalCommandContext {
+  transport: 'in-process' | 'http';
+  trustedHost: boolean;
+}
 
 /**
  * 内部命令处理器接口。
@@ -27,7 +38,10 @@ export interface InternalCommandHandler {
   /**
    * 处理内部命令，返回结果。
    */
-  handleCommand(message: BusMessage): Promise<{ success: boolean; data?: any; msg?: string }>;
+  handleCommand(
+    message: BusMessage,
+    context?: InternalCommandContext,
+  ): Promise<{ success: boolean; data?: any; code?: string; msg?: string }>;
 }
 
 @Injectable()
@@ -85,6 +99,32 @@ export class NeuralHttpService implements OnModuleInit {
   // ──────────────────────────────────────────────
 
   /**
+   * 外部 HTTP 入口：由服务端根据真实连接和宿主 owner token 计算可信上下文，
+   * 请求体中的 source 仅作描述信息，不能自证身份。
+   */
+  async triggerFromHttp(
+    params: {
+      kind: MessageKind;
+      topic: string;
+      payload?: any;
+      source?: { actorId: string; runtime: string; system: string; module?: string };
+      target?: { actorId: string; runtime: string; system: string; module?: string };
+    },
+    request: Request,
+  ) {
+    let runtime: RuntimeService | undefined;
+    try {
+      runtime = this.moduleRef.get(RuntimeService, { strict: false });
+    } catch {
+      runtime = undefined;
+    }
+    return this.trigger(params, {
+      transport: 'http',
+      trustedHost: isOwnerHttpRequest(request, runtime),
+    });
+  }
+
+  /**
    * 触发消息 — 构造 BusMessage、路由、发送。
    *
    * 路由策略（按 kind）：
@@ -95,13 +135,16 @@ export class NeuralHttpService implements OnModuleInit {
    *     - runtime === 'nest'   → 进程内调用 InternalCommandHandler
    *   其他: 走 WS 发送
    */
-  async trigger(params: {
-    kind: MessageKind;
-    topic: string;
-    payload?: any;
-    source?: { actorId: string; runtime: string; system: string; module?: string };
-    target?: { actorId: string; runtime: string; system: string; module?: string };
-  }) {
+  async trigger(
+    params: {
+      kind: MessageKind;
+      topic: string;
+      payload?: any;
+      source?: { actorId: string; runtime: string; system: string; module?: string };
+      target?: { actorId: string; runtime: string; system: string; module?: string };
+    },
+    context: InternalCommandContext = { transport: 'in-process', trustedHost: true },
+  ) {
     const message: BusMessage = {
       id: crypto.randomUUID(),
       kind: params.kind,
@@ -141,7 +184,7 @@ export class NeuralHttpService implements OnModuleInit {
         actor.runtime === 'nest'
       ) {
         this.logger.log(`[trigger] 路由决策 → dispatchInternal (nest), 已注册 ${this.commandHandlers.length} 个 handler`);
-        return await this.dispatchInternal(message);
+        return await this.dispatchInternal(message, context);
       }
     }
 
@@ -150,7 +193,7 @@ export class NeuralHttpService implements OnModuleInit {
     // rather than acknowledging a message which was delivered to nobody.
     if ((message.kind === 'command' || message.kind === 'query') &&
       this.commandHandlers.some(handler => handler.canHandle(message.topic))) {
-      return this.dispatchInternal(message);
+      return this.dispatchInternal(message, context);
     }
     this.logger.log(`[trigger] 路由决策 → WS 发送 (默认)`);
     const result = this.coreService.route(message);
@@ -283,7 +326,7 @@ export class NeuralHttpService implements OnModuleInit {
    * 进程内调用 — 交给注册的 InternalCommandHandler 处理。
    * 适用于 runtime === 'nest' 的内部 Actor（如 Brain）。
    */
-  private async dispatchInternal(message: BusMessage): Promise<any> {
+  private async dispatchInternal(message: BusMessage, context: InternalCommandContext): Promise<any> {
     const handler = this.commandHandlers.find((h) => h.canHandle(message.topic));
     if (!handler) {
       this.logger.warn(`[dispatchInternal] 无可用内部命令处理器: topic=${message.topic}, 已注册 handlers: ${this.commandHandlers.map(h => h.constructor.name).join(', ') || '无'}`);
@@ -292,7 +335,7 @@ export class NeuralHttpService implements OnModuleInit {
 
     this.logger.log(`[dispatchInternal] 匹配到 handler: ${handler.constructor.name}, 开始执行...`);
     try {
-      const result = await handler.handleCommand(message);
+      const result = await handler.handleCommand(message, context);
       this.logger.log(`[dispatchInternal] handler 执行完成: success=${result.success}`);
       return result;
     } catch (error) {

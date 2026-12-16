@@ -3,7 +3,8 @@
  *
  * 仅负责路由转发，业务逻辑在 NeuralHttpService 中。
  */
-import { Body, Controller, Post } from '@nestjs/common';
+import { Body, Controller, Post, Req } from '@nestjs/common';
+import type { Request } from 'express';
 import type { MessageKind } from '../interfaces';
 import { NeuralHttpService } from './neural-http.service';
 
@@ -17,6 +18,7 @@ export class NeuralHttpController {
 
   @Post('trigger')
   trigger(
+    @Req() req: Request,
     @Body()
     body: {
       kind: MessageKind;
@@ -26,7 +28,7 @@ export class NeuralHttpController {
       target?: { actorId: string; runtime: string; system: string; module?: string };
     },
   ) {
-    return this.service.trigger(body);
+    return this.service.triggerFromHttp(body, req);
   }
 
   // ──────────────────────────────────────────────
