@@ -16,6 +16,8 @@ import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { Module } from '@nestjs/common';
+import { TypeOrmModule } from '@nestjs/typeorm';
 import { NestFactory } from '@nestjs/core';
 import { Type } from '@sinclair/typebox';
 import type { AgentTool } from '@earendil-works/pi-agent-core';
@@ -57,6 +59,12 @@ function makeDummyTool(
   };
 }
 
+@Module({ imports: [
+  TypeOrmModule.forRoot({ type: 'better-sqlite3', database: ':memory:' }),
+  BrainModule,
+] })
+class RouterFixtureModule {}
+
 async function main() {
   const realHome = os.homedir();
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'human-tool-router-smoke-'));
@@ -64,7 +72,8 @@ async function main() {
 
   try {
     // 1. 真实 Nest 容器启动与依赖解析验证（直接启动真实 BrainModule，不提供任何自定义 String provider）
-    const appCtx = await NestFactory.createApplicationContext(BrainModule, {
+    const appCtx = await NestFactory.createApplicationContext(RouterFixtureModule, {
+      abortOnError: false,
       logger: false,
     });
     try {

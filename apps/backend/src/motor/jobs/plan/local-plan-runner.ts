@@ -1,5 +1,7 @@
+import { MotorResourcePool } from '../../resources/resource-pool.service';
+import type { ResourceLease } from '../../resources/resource.types';
 import { isManagedState } from '../persistence/job-queue.repository';
-import { PlanTools, StepFailure } from './plan-tools';
+import { PlanTools, StepFailure, resolvePlanToolResources } from './plan-tools';
 import { setImmediate as yieldExecution } from 'node:timers/promises';
 import { JobError } from '../jobs.errors';
 import type { InputBinding, PlanRequest, PlanStep, PlanValue } from './plan-contract';
@@ -58,10 +60,12 @@ function inputValue(binding: InputBinding, outputs: Map<string, Result>): PlanVa
 
 export class LocalPlanRunner {
   private readonly running = new Set<Promise<void>>();
+  private readonly shutdownSignal = new AbortController();
   private stopping = false;
   private closed = false;
 
-  constructor(private readonly store: PlanStore, private readonly reportError: () => void, readonly tools = new PlanTools()) {}
+  constructor(private readonly store: PlanStore, private readonly reportError: () => void, readonly tools = new PlanTools(),
+    private readonly pool = new MotorResourcePool()) {}
 
   submit(scope: string, request: unknown) {
     if (this.stopping) throw new JobError('JOB_NOT_READY', 'Plan runner is stopping');
@@ -109,6 +113,7 @@ export class LocalPlanRunner {
 
   async shutdown() {
     this.stopping = true;
+    this.shutdownSignal.abort();
     let timer: NodeJS.Timeout | undefined;
     await Promise.race([Promise.all(this.running), new Promise<void>(resolve => {
       timer = setTimeout(resolve, 3000);
@@ -124,28 +129,82 @@ export class LocalPlanRunner {
       if (saved[index]?.state === 'succeeded') continue;
       await yieldExecution();
       if (this.stopping) return;
-      const started = this.store.beginStep(scope, id, version, Date.now());
       const { steps } = this.store.read(scope, id);
       const committed = new Map(steps.flatMap(row => row.outputs ? [[row.stepId, row.outputs] as const] : []));
-      const outcome = await this.execute(step, committed, id, started.executionKey);
-      if (this.closed) return;
-      const result = this.store.settleStep(scope, id, started.seq, started.executionKey, outcome, Date.now());
-      if (result.state !== 'running') return;
-      version = result.seq;
+      let leases: ResourceLease[] = [];
+      let preparationError: unknown;
+      try {
+        const granted = await this.waitForResources(step, committed, id);
+        if (!granted) return;
+        leases = granted;
+      } catch (error) {
+        preparationError = error;
+      }
+      try {
+        if (this.stopping) return;
+        const started = this.store.beginStep(scope, id, version, Date.now());
+        const outcome = await this.execute(step, committed, id, started.executionKey, leases, preparationError);
+        if (this.closed) return;
+        const result = this.store.settleStep(scope, id, started.seq, started.executionKey, outcome, Date.now());
+        if (result.state !== 'running') return;
+        version = result.seq;
+      } finally {
+        for (const lease of leases) this.pool.release(lease);
+      }
     }
   }
 
-  private async execute(step: PlanStep, committed: Map<string, Result>, jobId: string, key: string) {
+  // Single background slot until the unified scheduler takes over this scan.
+  private async waitForResources(step: PlanStep, committed: Map<string, Result>, jobId: string) {
+    const signal = this.shutdownSignal.signal;
+    const since = Date.now();
+    try {
+      while (!signal.aborted) {
+        const { requirements } = this.prepare(step, committed);
+        const claim = this.pool.tryAcquireAll(requirements, {
+          class: 'background', ownerId: jobId, label: 'Job ' + jobId, stepId: step.id,
+        });
+        if (claim.ok) return claim.leases;
+        this.pool.replaceBackgroundWaiters([{ blockedBy: claim.blockedBy, since }]);
+        await new Promise<void>(resolve => {
+          const done = () => {
+            unsubscribe();
+            signal.removeEventListener('abort', done);
+            resolve();
+          };
+          const unsubscribe = this.pool.onReleased(key => { if (key === claim.blockedBy.key) done(); });
+          signal.addEventListener('abort', done, { once: true });
+        });
+      }
+    } finally {
+      this.pool.replaceBackgroundWaiters([]);
+    }
+  }
+
+  private prepare(step: PlanStep, committed: Map<string, Result>) {
+    const tool = this.tools.resolve(step.toolId, step.version);
+    if (!tool) throw new StepFailure('JOB_EXECUTOR_UNAVAILABLE', '后台工具已不可用');
+    const input = Object.fromEntries(Object.entries(step.inputs).map(([name, binding]) =>
+      [name, inputValue(binding, committed)]));
+    tool.validate?.(input);
+    return { tool, input, requirements: resolvePlanToolResources(tool, input) };
+  }
+
+  private async execute(step: PlanStep, committed: Map<string, Result>, jobId: string, key: string,
+    leases: ResourceLease[], preparationError?: unknown) {
     const controller = new AbortController();
     let timer: NodeJS.Timeout | undefined;
     try {
-      const tool = this.tools.resolve(step.toolId, step.version);
-      if (!tool) throw new StepFailure('JOB_EXECUTOR_UNAVAILABLE', '后台工具已不可用');
-      const input = Object.fromEntries(Object.entries(step.inputs).map(([name, binding]) =>
-        [name, inputValue(binding, committed)]));
-      tool.validate?.(input);
-      if (tool.timeoutMs) timer = setTimeout(() => controller.abort(), tool.timeoutMs);
-      const outputs = await tool.run(input, jobId, key, controller.signal);
+      if (preparationError) throw preparationError;
+      const { tool, input, requirements } = this.prepare(step, committed);
+      if (!this.pool.covers(leases, requirements, jobId, step.id)) {
+        throw new StepFailure('RESOURCE_LEASE_INVALID', '工具资源声明已变化');
+      }
+      if (tool.timeoutMs) timer = setTimeout(() => {
+        for (const lease of leases) this.pool.markDraining(lease);
+        controller.abort();
+      }, tool.timeoutMs);
+      const outputs = await tool.run(input, jobId, key, controller.signal, leases, step.id);
       controller.signal.throwIfAborted();
       if (Object.keys(outputs).length !== Object.keys(tool.outputs).length ||
         Object.entries(tool.outputs).some(([name, type]) => typeof outputs[name] !== type ||

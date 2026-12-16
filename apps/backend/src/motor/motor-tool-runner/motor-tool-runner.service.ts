@@ -217,6 +217,7 @@ export class MotorToolRunnerService implements OnModuleInit, OnModuleDestroy, In
           parameters?: Record<string, unknown>;
           sessionId?: string;
           signal?: AbortSignal;
+          interactiveWaitTimeoutMs?: number;
         };
         const result = await this.handler.handleExecute({
           tool: payload.tool,
@@ -224,6 +225,7 @@ export class MotorToolRunnerService implements OnModuleInit, OnModuleDestroy, In
           parameters: payload.parameters,
           sessionId: payload.sessionId,
           signal: payload.signal,
+          interactiveWaitTimeoutMs: Math.min(payload.interactiveWaitTimeoutMs ?? 4000, 4000),
         });
         return { success: result.success, data: result };
       }

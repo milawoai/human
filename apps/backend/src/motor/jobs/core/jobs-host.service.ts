@@ -54,7 +54,7 @@ export class JobsHostService implements OnModuleInit, OnApplicationBootstrap, Be
       this.repository = new JobRepository(this.source, runtimeIdentity.instanceId, undefined, promptMaxChars);
       this.repository.initialize();
       this.plans = new LocalPlanRunner(new PlanStore(jobDatabase(this.source), runtimeIdentity.instanceId),
-        () => this.logger.warn('Local plan Job could not settle; inspect persisted state'), this.planTools);
+        () => this.logger.warn('Local plan Job could not settle; inspect persisted state'), this.planTools, this.pool);
       this.owner = new JobOwner(this.source, runtimeIdentity);
       this.dispatcher = new JobDispatcher(this.repository, this.registry, {
         changed: job => this.events.changed(job), diagnostic: () => this.logger.warn('Job background operation failed; inspect persisted state'),

@@ -1,3 +1,5 @@
+import { MotorResourcePool } from '../../resources/resource-pool.service';
+import type { ResourceLease } from '../../resources/resource.types';
 /**
  * Motor Tool Runner — 工具执行器
  *
@@ -42,6 +44,10 @@ export interface ToolExecutorHooks {
 
 /** 扩展的 ToolContext */
 export interface ExtendedToolContext extends ToolContext {
+  /** In-process only. Never deserialize leases from a bus payload or pass them to plugins. */
+  resourceLeases?: readonly ResourceLease[];
+  stepId?: string;
+  interactiveWaitTimeoutMs?: number;
   toolCallId?: string;
   signal?: AbortSignal;
   onUpdate?: AgentToolUpdateCallback<unknown>;
@@ -55,6 +61,7 @@ export class ToolExecutor {
   constructor(
     private readonly registry: ToolRegistry,
     private readonly gateway: MotorGateway,
+    private readonly pool: MotorResourcePool = new MotorResourcePool(),
   ) {}
 
   /**
@@ -185,25 +192,47 @@ export class ToolExecutor {
       }
     }
 
-    // 发送 started 事件
-    await this.gateway.emit(MOTOR_TOPICS.TOOL_STARTED, {
-      sessionId,
-      tool: toolId,
-      capability,
-      toolName: tool.descriptor.name,
-      toolCallId,
-    });
-
-    const startTime = Date.now();
-
+    const { resourceLeases, interactiveWaitTimeoutMs, stepId, ...pluginContext } = extendedContext;
+    const requirements = capabilityDef.resources ?? [{ key: 'instance:' + toolId }];
+    let acquired: ResourceLease[] = [];
+    let started = false;
+    let startTime = Date.now();
     try {
-      // 注入宿主对外 HTTP 基地址（插件用它构造 Body 可访问的资源 URL，如 TTS 音频）
-      const effectiveContext = Object.assign({}, context, {
-        publicBaseUrl: extendedContext.publicBaseUrl ?? this.publicBaseUrl,
-      });
-
-      // 执行工具能力（传递完整上下文，包含 toolCallId, signal, onUpdate）
-      let result = await tool.execute(capability, params, effectiveContext);
+      let result: ToolResult;
+      const markStopping = () => {
+        for (const lease of acquired) this.pool.markDraining(lease);
+      };
+      try {
+        if (resourceLeases === undefined) {
+          acquired = await this.pool.acquireInteractiveAll(requirements,
+            { class: 'interactive', ownerId: sessionId, label: tool.descriptor.name },
+            { timeoutMs: interactiveWaitTimeoutMs ?? 4000, signal });
+        }
+        const check = () => {
+          signal?.throwIfAborted();
+          if (this.registry.get(toolId) !== tool || !['ready', 'running'].includes(tool.status)) {
+            throw new Error('TOOL_STOPPED');
+          }
+          if (resourceLeases !== undefined && !this.pool.covers(resourceLeases, requirements, sessionId, stepId)) {
+            throw new Error('RESOURCE_LEASE_INVALID');
+          }
+        };
+        check();
+        await this.gateway.emit(MOTOR_TOPICS.TOOL_STARTED, {
+          sessionId, tool: toolId, capability, toolName: tool.descriptor.name, toolCallId,
+        });
+        started = true;
+        startTime = Date.now();
+        check();
+        signal?.addEventListener('abort', markStopping, { once: true });
+        result = await tool.execute(capability, params, {
+          ...pluginContext, publicBaseUrl: extendedContext.publicBaseUrl ?? this.publicBaseUrl,
+        });
+      } finally {
+        signal?.removeEventListener('abort', markStopping);
+        // Borrowed leases are released by the plan runner after its own execution settles.
+        for (const lease of acquired) this.pool.release(lease);
+      }
 
       // 调用时出参校验：契约 Schema（强制基线）+ manifest Schema（补充约束）。
       // 插件输出不合契约即判失败，坏结果不向总线扩散（运行层兜底）
@@ -262,7 +291,7 @@ export class ToolExecutor {
       // 发送 failed 事件
       const errorMessage = error instanceof Error ? error.message : String(error);
 
-      await this.gateway.emit(MOTOR_TOPICS.TOOL_FAILED, {
+      if (started) await this.gateway.emit(MOTOR_TOPICS.TOOL_FAILED, {
         sessionId,
         tool: toolId,
         capability,
@@ -276,7 +305,9 @@ export class ToolExecutor {
       return {
         success: false,
         error: {
-          code: ToolErrorCodes.EXECUTION_ERROR,
+          code: signal?.aborted ? ToolErrorCodes.CANCELLED :
+            ['RESOURCE_WAIT_TIMEOUT', 'RESOURCE_LEASE_INVALID', 'TOOL_STOPPED'].includes(errorMessage)
+              ? errorMessage : ToolErrorCodes.EXECUTION_ERROR,
           message: errorMessage,
         },
       };

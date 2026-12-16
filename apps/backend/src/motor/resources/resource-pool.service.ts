@@ -4,10 +4,10 @@ import type { Acquisition, LeaseHolder, LeaseState, ResourceBusyInfo, ResourceLe
 
 type Claim = { key: string; units: number; capacity: number };
 type Waiter = {
-  claim: Claim;
+  claims: Claim[];
   holder: LeaseHolder;
   since: number;
-  finish: (lease?: ResourceLease, error?: unknown) => void;
+  finish: (leases?: ResourceLease[], error?: unknown) => void;
 };
 
 function positive(value: number): number {
@@ -28,7 +28,7 @@ export class MotorResourcePool {
 
   configureCapacity(key: string, capacity: number): void {
     if (!key.trim()) throw new Error('Resource key required');
-    if ((this.queues.get(key) ?? []).some(w => w.claim.units > capacity)) {
+    if ((this.queues.get(key) ?? []).some(w => w.claims.some(c => c.key === key && c.units > capacity))) {
       throw new RangeError('Capacity below queued request');
     }
     this.capacities.set(key, positive(capacity));
@@ -131,54 +131,94 @@ export class MotorResourcePool {
   }
 
   async acquireInteractive(req: ResourceRequirement, holder: LeaseHolder,
-    { timeoutMs, signal }: { timeoutMs: number; signal?: AbortSignal }): Promise<ResourceLease> {
+    options: { timeoutMs: number; signal?: AbortSignal }): Promise<ResourceLease> {
+    return (await this.acquireInteractiveAll([req], holder, options))[0];
+  }
+
+  async acquireInteractiveAll(reqs: readonly ResourceRequirement[], holder: LeaseHolder,
+    { timeoutMs, signal }: { timeoutMs: number; signal?: AbortSignal }): Promise<ResourceLease[]> {
     if (holder.class !== 'interactive') throw new Error('Expected interactive holder');
     signal?.throwIfAborted();
-    const [claim] = this.normalize([req]);
-    const { key } = claim;
+    const claims = this.normalize(reqs);
     const since = Date.now();
-    if (!this.queues.has(key) && since < this.protectedSince(key) && this.fits(claim)) {
-      return this.grant(claim, holder);
+    if (claims.every(c => !this.queues.has(c.key) && since < this.protectedSince(c.key) && this.fits(c))) {
+      return claims.map(c => this.grant(c, holder));
     }
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2147483647) {
       throw new Error('RESOURCE_WAIT_TIMEOUT');
     }
-    return new Promise<ResourceLease>((resolve, reject) => {
-      const queue = this.queues.get(key) ?? [];
-      this.queues.set(key, queue);
+    return new Promise<ResourceLease[]>((resolve, reject) => {
       const abort = () => waiter.finish(undefined, signal?.reason);
       const timer = setTimeout(() => waiter.finish(undefined, new Error('RESOURCE_WAIT_TIMEOUT')), timeoutMs);
       timer.unref();
       let settled = false;
       const waiter: Waiter = {
-        claim, holder: { ...holder }, since,
-        finish: (lease, error) => {
+        claims, holder: { ...holder }, since,
+        finish: (leases, error) => {
           if (settled) return;
           settled = true;
           clearTimeout(timer);
           signal?.removeEventListener('abort', abort);
-          const index = queue.indexOf(waiter);
-          if (index >= 0) queue.splice(index, 1);
-          if (!queue.length) this.queues.delete(key);
-          if (lease) resolve(lease);
+          const key = this.dequeue(waiter);
+          if (leases) resolve(leases);
           else {
             reject(error);
-            this.wake(key);
+            if (key) this.wake(key);
           }
         },
       };
-      queue.push(waiter);
+      this.enqueue(waiter, this.blocker(waiter)!);
       signal?.addEventListener('abort', abort, { once: true });
     });
+  }
+
+  private blocker(waiter: Waiter): string | undefined {
+    for (const claim of waiter.claims) {
+      const head = this.queues.get(claim.key)?.[0];
+      if ((head && head !== waiter) || waiter.since >= this.protectedSince(claim.key) || !this.fits(claim)) {
+        return claim.key;
+      }
+    }
+  }
+
+  private enqueue(waiter: Waiter, key: string) {
+    const queue = this.queues.get(key) ?? [];
+    queue.push(waiter);
+    this.queues.set(key, queue);
+  }
+
+  private dequeue(waiter: Waiter): string | undefined {
+    for (const { key } of waiter.claims) {
+      const queue = this.queues.get(key);
+      const index = queue?.indexOf(waiter) ?? -1;
+      if (!queue || index < 0) continue;
+      queue.splice(index, 1);
+      if (!queue.length) this.queues.delete(key);
+      return key;
+    }
   }
 
   private pump(key: string): void {
     const queue = this.queues.get(key);
     while (queue?.length) {
       const head = queue[0];
-      if (head.since >= this.protectedSince(key) || !this.fits(head.claim)) break;
-      head.finish(this.grant(head.claim, head.holder));
+      const blocked = this.blocker(head);
+      if (blocked === key) break;
+      if (blocked) {
+        // Move the waiter, never reserve a partial set while waiting on another key.
+        this.dequeue(head);
+        this.enqueue(head, blocked);
+      } else {
+        head.finish(head.claims.map(c => this.grant(c, head.holder)));
+      }
     }
+  }
+
+  covers(leases: readonly ResourceLease[], reqs: readonly ResourceRequirement[], ownerId: string,
+    stepId?: string): boolean {
+    if (!leases.every(l => this.owns(l) && l.holder.class === 'background' &&
+      l.holder.ownerId === ownerId && l.holder.stepId === stepId)) return false;
+    return this.normalize(reqs).every(c => leases.some(l => l.key === c.key && l.units >= c.units));
   }
 
   onReleased(listener: (key: string) => void): () => void {

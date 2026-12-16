@@ -1,3 +1,4 @@
+import type { ResourceRequirement } from '../../motor/resources/resource.types';
 /**
  * Tool Config Types — 工具配置类型定义
  *
@@ -47,6 +48,7 @@ export interface ToolParameterSchema {
 
 /** 工具能力配置 */
 export interface ToolCapabilityConfig {
+  resources?: readonly ResourceRequirement[];
   name: string;
   description?: string;
   parameters?: Record<string, ToolParameterSchema>;

@@ -110,7 +110,7 @@
           "topic:motor.job.cancel",
           "event:motor.job.changed"
         ],
-        "expansion": "资源池与 v7 队列存储已验证，重启按当前步骤核对。实际派发仍为单槽，后续接入统一调度与队列视图。"
+        "expansion": "计划步骤和直接工具调用已共享资源池。后台仍为单槽，后续接入统一调度与队列视图。"
       },
       "user": {
         "summary": "任务受理后可以用同一个 ID 查状态、取消和取结果。",
@@ -276,6 +276,7 @@
         ],
         "evidence": [
           "apps/backend/src/motor/motor-tool-runner/motor-tool-runner.service.ts",
+          "apps/backend/src/brain/speech/brain-speech.service.ts",
           "apps/body/src/main/services/live2d/tts.ts",
           "apps/body/src/main/services/backend-lifecycle/health-probe.ts"
         ],
@@ -625,9 +626,11 @@
       "knownIssues": [],
       "maintainer": {
         "tracking": [
-          "human-op5"
+          "human-op5",
+          "human-43t"
         ],
         "evidence": [
+          "apps/backend/src/brain/speech/brain-speech.service.ts",
           "apps/body/src/main/services/live2d/tts.ts"
         ],
         "interfaces": [],
@@ -636,7 +639,7 @@
       "user": {
         "summary": "可以听取回复的语音总结。",
         "entry": "陪伴会话或 Agent 测试的播报选项",
-        "limits": "需要已配置的语音合成工具。"
+        "limits": "需要已配置的语音合成工具。同一引擎忙时最多等待 4 秒，超时跳过本次播报，保留文字回复。"
       }
     },
     {
@@ -687,10 +690,13 @@
       "maintainer": {
         "tracking": [
           "human-95v",
-          "human-5bz"
+          "human-5bz",
+          "human-43t"
         ],
         "evidence": [
           "apps/backend/src/motor/jobs/plan/plan-job.controller.ts",
+          "apps/backend/src/motor/motor-tool-runner/core/tool-executor.ts",
+          "apps/backend/scripts/job-tool-leases-smoke.ts",
           "apps/body/src/renderer/src/pages/agent-panel/PlanJobPanel.vue"
         ],
         "interfaces": [
@@ -704,7 +710,7 @@
       "user": {
         "summary": "统计字符并生成报告，或提交语音合成任务，按任务号查询和播放。",
         "entry": "Agent 测试 → 通用 Job",
-        "limits": "语音合成需要已启用的 qwen3-mlx 插件，音频缓存可能失效。已完成结果可再次查询，中断中的执行不自动恢复。"
+        "limits": "语音合成需要启用 qwen3-mlx。与回复播报使用同一引擎时，任务等待引擎空闲再执行。音频缓存可能失效。"
       }
     }
   ],

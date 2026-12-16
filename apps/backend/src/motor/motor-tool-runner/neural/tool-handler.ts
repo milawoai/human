@@ -32,6 +32,7 @@ export class ToolHandler {
     parameters?: Record<string, unknown>;
     sessionId?: string;
     signal?: AbortSignal;
+    interactiveWaitTimeoutMs?: number;
   }): Promise<ToolResult> {
     const { tool, capability, parameters = {}, signal } = payload;
     const sessionId = payload.sessionId || generateSessionId();
@@ -42,14 +43,14 @@ export class ToolHandler {
     if (tool) {
       return this.executor.execute(tool, capability, parameters, {
         sessionId,
-        signal,
+        signal, interactiveWaitTimeoutMs: payload.interactiveWaitTimeoutMs,
       });
     }
 
     // 否则通过能力名称查找工具并执行
     return this.executor.executeByCapability(capability, parameters, {
       sessionId,
-      signal,
+      signal, interactiveWaitTimeoutMs: payload.interactiveWaitTimeoutMs,
     });
   }
 

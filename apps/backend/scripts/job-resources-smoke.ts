@@ -1,3 +1,4 @@
+import { toolLeaseCases } from './job-tool-leases-smoke';
 import assert from 'node:assert/strict';
 import { MotorResourcePool } from '../src/motor/resources/resource-pool.service';
 import type { LeaseHolder, ResourceRequirement } from '../src/motor/resources/resource.types';
@@ -99,6 +100,18 @@ async function main() {
   assert.equal(pool.inspect('Y').interactiveWaitingCount, 1);
   pool.release(locked);
   pool.release(await last);
+  const [occupied] = take(y);
+  const multi = pool.acquireInteractiveAll([x, y], fg, { timeoutMs: 500 });
+  assert.equal(pool.inspect('Y').interactiveWaitingCount, 1);
+  assert.equal(pool.inspect('X').interactiveWaitingCount, 0);
+  const [other] = take({ key: 'X', units: 4 });
+  pool.release(occupied);
+  assert.equal(pool.inspect('X').interactiveWaitingCount, 1);
+  assert.equal(pool.inspect('Y').activeCount, 0);
+  pool.release(other);
+  for (const lease of await multi) pool.release(lease);
+  assert.deepEqual(pool.snapshot(), []);
+  await toolLeaseCases();
   console.log('Job resources smoke passed');
 }
 // The production timeout is unref'ed. Keep the test alive until every assertion ran.

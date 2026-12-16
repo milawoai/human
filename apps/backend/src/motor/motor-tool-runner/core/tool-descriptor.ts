@@ -1,3 +1,4 @@
+import type { ResourceRequirement } from '../../resources/resource.types';
 /**
  * Motor Tool Runner — 工具描述符
  *
@@ -47,6 +48,7 @@ export interface ToolInterface {
 
 /** 工具能力定义 */
 export interface ToolCapability {
+  resources?: readonly ResourceRequirement[];
   /** 能力名称，如 "tts.speak" */
   name: string;
   /** 能力描述 */

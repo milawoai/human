@@ -68,6 +68,7 @@ async function main() {
   let synthesisCalls = 0;
   let stopReason = 'stop';
   const events: any[] = [];
+  cortex.logger = { log() {}, warn() {}, error() {} };
   cortex.publishEvent = (topic: string, payload: any) => events.push({ topic, payload });
   cortex.attachMemoryContext = async (context: any) => context;
   cortex.speechService = { synthesize: async (summary: string) => { if (summary) synthesisCalls++; return summary ? { status: 'ready', summary, audioUrl: 'http://localhost/a.wav' } : undefined; } };
@@ -129,6 +130,7 @@ async function main() {
   const { createAssistantMessageEventStream } = await new Function('return import("@earendil-works/pi-ai")')();
   const agent = Object.create(BrainAgentService.prototype) as any;
   let persisted: any = null;
+  agent.logger = cortex.logger;
   agent.sessionStore = { loadSessionFile: () => persisted, upsertSession: (input: any) => { persisted = input; return input; } };
   agent.toolAdapterService = { getAllTools: () => [] };
   agent.providerAuthService = { resolveApiKey: async () => undefined };

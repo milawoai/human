@@ -13,7 +13,7 @@ export interface SpeechResult {
 export class BrainSpeechService {
   constructor(private readonly motor: MotorToolRunnerService) {}
 
-  async synthesize(summary: string | undefined, sessionId: string): Promise<SpeechResult | undefined> {
+  async synthesize(summary: string | undefined, sessionId: string, signal?: AbortSignal): Promise<SpeechResult | undefined> {
     if (!validSpeechSummary(summary)) return undefined;
     const invoke = (topic: string, payload: any) => this.motor.handleCommand({
       id: crypto.randomUUID(), kind: topic.endsWith('.list') ? 'query' : 'command', topic,
@@ -26,7 +26,7 @@ export class BrainSpeechService {
         ['ready', 'running'].includes(t.status) && t.capabilities?.includes('tts.synthesize'));
       if (!tool) throw new Error('没有可用的语音插件，请先启用 TTS 插件');
       const result: any = await invoke('motor.tool.execute', {
-        tool: tool.id, capability: 'tts.synthesize', sessionId,
+        tool: tool.id, capability: 'tts.synthesize', sessionId, signal, interactiveWaitTimeoutMs: 4000,
         parameters: { text: summary, format: 'wav' },
       });
       if (!result.success || !result.data?.success) throw new Error(result.data?.error?.message || result.msg || '语音合成失败');

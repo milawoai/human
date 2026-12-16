@@ -343,6 +343,7 @@ export class ToolConfigService {
     const capabilities: ToolCapability[] = config.capabilities.map(cap => ({
       name: cap.name,
       description: cap.description,
+      resources: cap.resources,
       parametersSchema: cap.parameters as Record<string, unknown>,
       returnsSchema: cap.returns as Record<string, unknown>,
     }));

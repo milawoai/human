@@ -1,3 +1,4 @@
+import type { ResourceLease, ResourceRequirement } from '../../resources/resource.types';
 import type { ToolExecutor } from '../../motor-tool-runner/core/tool-executor';
 import type { ToolRegistry } from '../../motor-tool-runner/core/tool-registry';
 import type { PlanValue } from './plan-contract';
@@ -8,7 +9,20 @@ export class StepFailure extends Error {
   constructor(readonly code: string, message: string) { super(message); }
 }
 
+export interface PlanToolCapabilities {
+  cancellableInFlight?: boolean;
+  resumable?: boolean;
+}
+
+export function resolvePlanToolResources(tool: PlanTool, inputs: Values): readonly ResourceRequirement[] {
+  if (typeof tool.resources === 'function') return tool.resources(inputs);
+  return tool.resources ?? [{ key: 'instance:' + (tool.providerInstanceId ?? tool.toolId) }];
+}
+
 export interface PlanTool {
+  providerInstanceId?: string;
+  resources?: readonly ResourceRequirement[] | ((inputs: Values) => readonly ResourceRequirement[]);
+  capabilities?: PlanToolCapabilities;
   toolId: string;
   version: string;
   name: string;
@@ -16,7 +30,7 @@ export interface PlanTool {
   outputs: Fields;
   timeoutMs?: number;
   validate?(values: Values): void;
-  run(values: Values, jobId: string, key: string, signal: AbortSignal): Promise<Values>;
+  run(values: Values, jobId: string, key: string, signal: AbortSignal, leases?: readonly ResourceLease[], stepId?: string): Promise<Values>;
 }
 
 export class PlanTools {
@@ -24,12 +38,12 @@ export class PlanTools {
 
   constructor() {
     this.register({
-      toolId: 'text.count', version: '1', name: '统计字符数',
+      resources: [], toolId: 'text.count', version: '1', name: '统计字符数',
       inputs: { text: 'string' }, outputs: { count: 'number' },
       async run({ text }) { return { count: [...String(text)].length }; },
     });
     this.register({
-      toolId: 'text.report', version: '1', name: '生成报告',
+      resources: [], toolId: 'text.report', version: '1', name: '生成报告',
       inputs: { text: 'string' }, outputs: { report: 'string' },
       async run({ text }) { return { report: String(text) }; },
     });
@@ -69,15 +83,17 @@ export function ttsSource(registry: ToolRegistry, executor: ToolExecutor): PlanT
   return [{
     toolId: id + '.' + capability, version: '1.0', name: descriptor.name,
     inputs: { text: 'string' }, outputs: { artifactKind: 'string', path: 'string', format: 'string' },
+    providerInstanceId: id, resources: [{ key: 'instance:' + id, defaultCapacity: 1 }],
+    capabilities: { cancellableInFlight: false },
     timeoutMs: timeout + 5000,
     validate({ text }) {
       if (typeof text !== 'string' || !text.trim() || text.length > 2000) throw new StepFailure('JOB_INVALID_INPUT', '合成文本需为 1 至 2000 个字符');
     },
-    async run({ text }, jobId, key) {
+    async run({ text }, jobId, key, _signal, resourceLeases, stepId) {
       const origin = 'http://127.0.0.1:' + (process.env.PORT ?? '12002');
       // The shared worker aborts all queued speech on abort. Let its own timeout stop it.
       const result = await executor.execute(id, capability, { text, format: 'wav' },
-        { sessionId: jobId, toolCallId: key, publicBaseUrl: origin });
+        { sessionId: jobId, toolCallId: key, publicBaseUrl: origin, resourceLeases, stepId });
       if (!result.success) {
         const code = result.error?.code ?? 'EXECUTION_ERROR';
         throw new StepFailure(/^[A-Z0-9_]{1,64}$/.test(code) ? code : 'EXECUTION_ERROR',
