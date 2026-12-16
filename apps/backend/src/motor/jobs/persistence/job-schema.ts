@@ -47,7 +47,7 @@ export const durableSchema = {
     .replace("'cancelled','unknown'", "'cancelled','unknown','interrupted'")
     .replace('reason TEXT,', 'reason TEXT, durable_budget_ms INTEGER,'),
 };
-const planSchema = {
+export const planSchema = {
   ...durableSchema,
   motor_jobs: durableSchema.motor_jobs
     .replace("'pi-workspace-durable'", "'pi-workspace-durable','execution-plan'")
@@ -70,8 +70,19 @@ const planSchema = {
   motor_job_plans_conversation: 'CREATE INDEX motor_job_plans_conversation ON motor_job_plans(conversation_id, job_id)',
 };
 
+const { motor_jobs_active_slot: _oldSlot, ...withoutSlot } = planSchema;
+const queueSchema = {
+  ...withoutSlot,
+  motor_jobs: planSchema.motor_jobs
+    .replace("'cancelling'", "'cancelling','timing_out'")
+    .replace('UNIQUE(scope_key', `enqueued_at INTEGER, timeout_requested_at INTEGER, waiting_json TEXT,
+    capabilities_json TEXT, fence_json TEXT, UNIQUE(scope_key`),
+  motor_job_plan_steps: planSchema.motor_job_plan_steps.replace("'running'", "'running','timing_out'"),
+  motor_jobs_queue: 'CREATE INDEX motor_jobs_queue ON motor_jobs(state, enqueued_at, created_at)',
+};
+
 const normalized = (sql: string) => sql.replace(/\s+/g, ' ').trim().toLowerCase();
-const runtimeSql = `CREATE TABLE motor_job_runtime (singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+export const runtimeSql = `CREATE TABLE motor_job_runtime (singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
   instance_id TEXT NOT NULL, deployment_id TEXT NOT NULL, pid INTEGER NOT NULL,
   started_at TEXT NOT NULL, active INTEGER NOT NULL, updated_at INTEGER NOT NULL)`;
 const incompatible = (): never => { throw new JobError('JOB_SCHEMA_INCOMPATIBLE', 'Unsupported Job schema; migration is required'); };
@@ -79,19 +90,19 @@ const incompatible = (): never => { throw new JobError('JOB_SCHEMA_INCOMPATIBLE'
 export function initializeJobSchema(db: Database): void {
   backupBeforeJobMigration(db);
   jobTransaction(db, () => {
-    const names = Object.keys(planSchema);
+    const names = [...Object.keys(queueSchema), 'motor_jobs_active_slot'];
     const present = db.prepare(`SELECT name, sql FROM sqlite_master WHERE name IN (${names.map(() => '?').join(',')})`)
       .all(...names) as Array<{ name: string; sql: string }>;
     if (present.length === 0) {
-      for (const sql of Object.values(planSchema)) db.exec(sql);
+      for (const sql of Object.values(queueSchema)) db.exec(sql);
       db.exec(runtimeSql);
-      db.prepare('INSERT INTO motor_job_schema (singleton, version) VALUES (1, 6)').run();
+      db.prepare('INSERT INTO motor_job_schema (singleton, version) VALUES (1, 7)').run();
     } else {
       if (!present.some(row => row.name === 'motor_job_schema'
         && normalized(row.sql) === normalized(definitions.motor_job_schema))) incompatible();
       const versions = db.prepare('SELECT version FROM motor_job_schema').all() as Array<{ version: number }>;
-      if (versions.length !== 1 || ![1, 2, 3, 4, 5, 6].includes(versions[0].version)) incompatible();
-      const expected: Record<string, string> = versions[0].version === 6 ? planSchema
+      if (versions.length !== 1 || ![1, 2, 3, 4, 5, 6, 7].includes(versions[0].version)) incompatible();
+      const expected: Record<string, string> = versions[0].version === 7 ? queueSchema : versions[0].version === 6 ? planSchema
         : versions[0].version === 5 ? durableSchema : versions[0].version === 4 ? definitions
         : versions[0].version === 3 ? approvalSchema : legacyJobSchema;
       if (present.length !== Object.keys(expected).length) incompatible();
@@ -107,8 +118,29 @@ export function initializeJobSchema(db: Database): void {
       if (versions[0].version < 4) migrateJobKindSchema(db, 4);
       if (versions[0].version < 5) migrateJobKindSchema(db, 5);
       if (versions[0].version < 6) migrateJobKindSchema(db, 6);
+      if (versions[0].version < 7) migrateQueueSchema(db);
     }
   });
+}
+
+function migrateQueueSchema(db: Database): void {
+  // Rebuild the full FK tree inside the same IMMEDIATE transaction, children dropped first.
+  const tables = ['motor_jobs', 'motor_job_results', 'motor_job_approvals',
+    'motor_job_plans', 'motor_job_plan_steps'] as const;
+  db.exec('DROP INDEX motor_jobs_active_slot; DROP INDEX motor_jobs_dispatch; DROP INDEX motor_job_plans_conversation');
+  for (const name of tables) db.exec(`ALTER TABLE ${name} RENAME TO ${name}_v6`);
+  for (const name of tables) {
+    db.exec(queueSchema[name]);
+    const extra = name === 'motor_jobs' ? ',created_at,NULL,NULL,NULL,NULL' : '';
+    db.exec(`INSERT INTO ${name} SELECT *${extra} FROM ${name}_v6`);
+    if (db.prepare(`SELECT (SELECT COUNT(*) FROM ${name}) <> (SELECT COUNT(*) FROM ${name}_v6)`).pluck().get()) incompatible();
+  }
+  for (const name of [...tables].reverse()) db.exec(`DROP TABLE ${name}_v6`);
+  db.exec(queueSchema.motor_jobs_dispatch);
+  db.exec(queueSchema.motor_jobs_queue);
+  db.exec(queueSchema.motor_job_plans_conversation);
+  if (db.prepare('PRAGMA foreign_key_check').all().length) incompatible();
+  db.prepare('UPDATE motor_job_schema SET version = 7 WHERE singleton = 1').run();
 }
 
 function migrateApprovalSchema(db: Database): void {
@@ -163,7 +195,7 @@ function migrateJobKindSchema(db: Database, version: 4 | 5 | 6): void {
 function backupBeforeJobMigration(db: Database): void {
   if (db.memory || !db.prepare("SELECT 1 FROM sqlite_master WHERE name='motor_job_schema'").get()) return;
   const row = db.prepare('SELECT version FROM motor_job_schema WHERE singleton=1').get() as { version: number } | undefined;
-  if (!row || ![1, 2, 3, 4, 5].includes(row.version)) return;
+  if (!row || ![1, 2, 3, 4, 5, 6].includes(row.version)) return;
   if (db.prepare("SELECT 1 FROM sqlite_master WHERE name='motor_job_runtime'").get()) {
     const pid = db.prepare('SELECT pid FROM motor_job_runtime WHERE active=1').pluck().get() as number | undefined;
     if (pid !== undefined) {
@@ -175,7 +207,7 @@ function backupBeforeJobMigration(db: Database): void {
       }
     }
   }
-  const backup = `${db.name}.pre-job-schema-${row.version === 5 ? 6 : 5}`;
+  let backup = `${db.name}.pre-job-schema-${row.version === 6 ? 7 : row.version === 5 ? 6 : 5}`;
   const temporary = `${backup}.${randomUUID()}.tmp`;
   const verify = (file: string) => {
     const source = new Sqlite(file, { readonly: true, fileMustExist: true });
@@ -184,7 +216,11 @@ function backupBeforeJobMigration(db: Database): void {
       if (version !== row.version || source.pragma('quick_check', { simple: true }) !== 'ok') incompatible();
     } finally { source.close(); }
   };
-  if (existsSync(backup)) { verify(backup); return; }
+  if (existsSync(backup)) {
+    verify(backup);
+    // A failed or rolled-back migration may have left an older snapshot.
+    backup += '.' + randomUUID();
+  }
   try {
     db.prepare('VACUUM INTO ?').run(temporary);
     chmodSync(temporary, 0o600);

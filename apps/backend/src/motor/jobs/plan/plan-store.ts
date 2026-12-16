@@ -1,3 +1,4 @@
+import { JobQueueRepository, admissionLimit, managedStates } from '../persistence/job-queue.repository';
 import { randomUUID } from 'node:crypto';
 import type { Database } from 'better-sqlite3';
 import { decideJobAdmission } from '../core/job-admission';
@@ -28,7 +29,7 @@ const INITIAL_PLAN_BUDGET_MS = 900_000;
 /** Internal admission. The caller owns authentication, tool preflight and dispatch. */
 export class PlanStore {
   constructor(private readonly db: Database, private readonly ownerInstanceId: string,
-    private readonly capacity = 5000) {}
+    private readonly capacity = 5000, private readonly maxManagedJobs?: number) {}
 
   admit(scopeKey: string, source: PlanSource, raw: unknown,
     freeze: (request: PlanRequest) => readonly FrozenStep[], now: number): { jobId: string; reused: boolean } {
@@ -44,14 +45,13 @@ export class PlanStore {
       if (existing && existing.hash_version !== hashVersion) {
         throw new JobError('JOB_IDEMPOTENCY_CONFLICT', 'Idempotency key belongs to another admission contract');
       }
-      const busy = this.db.prepare(`SELECT 1 FROM motor_jobs
-        WHERE state IN ('accepted','running','awaiting_approval','cancelling') OR execution_fenced=1 LIMIT 1`).get();
+      const busy = admissionLimit(this.db, this.maxManagedJobs);
       const decision = decideJobAdmission(identity, existing
         ? { ...identity, specHash: existing.spec_hash, jobId: existing.job_id, state: 'unknown' }
-        : undefined, !!busy);
+        : undefined, busy);
       if (decision.kind === 'reuse') return { jobId: decision.jobId, reused: true };
       const retained = this.db.prepare(`SELECT count(*) FROM motor_jobs
-        WHERE state NOT IN ('accepted','running','awaiting_approval','cancelling')`).pluck().get() as number;
+        WHERE state NOT IN ${managedStates}`).pluck().get() as number;
       if (retained >= this.capacity) throw new JobError('JOB_CAPACITY', 'Job retention limit reached');
       // Only synchronous validation and plan lookup inside the transaction; no tool calls.
       const steps = freeze(request);
@@ -62,8 +62,8 @@ export class PlanStore {
       }
       const jobId = randomUUID();
       this.db.prepare(`INSERT INTO motor_jobs (job_id,scope_key,idempotency_key,spec_hash,spec_json,kind,state,seq,
-        owner_instance_id,created_at) VALUES (?,?,?,?,?,'execution-plan','accepted',1,?,?)`)
-        .run(jobId, scopeKey, request.idempotencyKey, hash, JSON.stringify(request), this.ownerInstanceId, now);
+        owner_instance_id,created_at,enqueued_at) VALUES (?,?,?,?,?,'execution-plan','accepted',1,?,?,?)`)
+        .run(jobId, scopeKey, request.idempotencyKey, hash, JSON.stringify(request), this.ownerInstanceId, now, now);
       this.db.prepare(`INSERT INTO motor_job_plans (job_id,hash_version,plan_json,source_json,conversation_id,
         budget_initial_ms,budget_remaining_ms) VALUES (?,?,?,?,?,?,?)`)
         .run(jobId, hashVersion, JSON.stringify({ schemaVersion: 1, steps }), JSON.stringify(source),
@@ -94,10 +94,13 @@ export class PlanStore {
     };
   }
 
-  beginStep(scope: string, jobId: string, seq: number, now: number) {
+  beginStep(scope: string, jobId: string, seq: number, now: number, identity?: { resourceKeys: string[]; externalId?: string }) {
     return jobTransaction(this.db, () => {
-      const job = this.execution(scope, jobId, seq);
-      if (job.state !== 'accepted' && job.state !== 'running') {
+      this.execution(scope, jobId, seq);
+      if (identity && (!identity.resourceKeys.length || identity.resourceKeys.some(key => !key.trim()))) {
+        throw new JobError('JOB_INVALID_INPUT', 'External execution requires resource keys');
+      }
+      if (!new JobQueueRepository(this.db).isDispatchable(jobId)) {
         throw new JobError('JOB_INVALID_TRANSITION', 'Job is not available for dispatch');
       }
       const next = this.db.prepare(`SELECT step_id,state FROM motor_job_plan_steps
@@ -105,8 +108,8 @@ export class PlanStore {
         { step_id: string; state: string } | undefined;
       if (next?.state !== 'pending') throw new JobError('JOB_INVALID_TRANSITION', 'No pending plan step can start');
       const key = randomUUID();
-      this.db.prepare(`UPDATE motor_job_plan_steps SET state='running',attempt=attempt+1,execution_key=?
-        WHERE job_id=? AND step_id=?`).run(key, jobId, next.step_id);
+      this.db.prepare(`UPDATE motor_job_plan_steps SET state='running',attempt=attempt+1,execution_key=?,execution_identity_json=?
+        WHERE job_id=? AND step_id=?`).run(key, identity ? JSON.stringify(identity) : null, jobId, next.step_id);
       this.db.prepare(`UPDATE motor_jobs SET state='running',seq=seq+1,started_at=COALESCE(started_at,?)
         WHERE job_id=?`).run(now, jobId);
       return { stepId: next.step_id, executionKey: key, seq: seq + 1 };

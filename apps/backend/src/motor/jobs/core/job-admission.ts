@@ -4,13 +4,13 @@ import type { JobAdmissionIdentity, JobAdmissionRecord } from '../jobs.types';
 export type JobAdmission = { kind: 'create' } | { kind: 'reuse'; jobId: string };
 
 /**
- * Pure decision only: the repository must read identity + GLOBAL slot and insert
+ * Pure decision only: the repository must read identity + capacity and insert
  * within one write transaction. This function alone does not provide locking.
  */
 export function decideJobAdmission(
   request: JobAdmissionIdentity,
   existing: JobAdmissionRecord | undefined,
-  slotOccupied: boolean,
+  limit: boolean | 'full',
 ): JobAdmission {
   if (existing) {
     if (existing.scopeKey !== request.scopeKey || existing.idempotencyKey !== request.idempotencyKey) {
@@ -21,6 +21,7 @@ export function decideJobAdmission(
     }
     return { kind: 'reuse', jobId: existing.jobId };
   }
-  if (slotOccupied) throw new JobError('JOB_BUSY', 'The background worker is busy; no job was accepted');
+  if (limit === 'full') throw new JobError('JOB_QUEUE_FULL', 'The managed Job queue is full');
+  if (limit) throw new JobError('JOB_BUSY', 'The background worker is busy; no job was accepted');
   return { kind: 'create' };
 }

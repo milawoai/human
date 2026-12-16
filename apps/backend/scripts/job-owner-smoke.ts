@@ -26,7 +26,7 @@ async function main() {
     await source.query("INSERT INTO motor_job_results VALUES ('result', 'historical', 'historical report', '[]', 2)");
     const old = new JobRepository(source, 'old');
     old.initialize();
-    assert.equal((await source.query('SELECT version FROM motor_job_schema'))[0].version, 6);
+    assert.equal((await source.query('SELECT version FROM motor_job_schema'))[0].version, 7);
     assert.equal(old.get('s', 'historical').state, 'succeeded');
     assert.equal((await source.query('SELECT report FROM motor_job_results'))[0].report, 'historical report');
     const identity = { instanceId: 'old', deploymentId: 'fixture', pid: child.pid!, startedAt: 'fixture' };
@@ -54,7 +54,7 @@ async function main() {
     assert.throws(() => old.transition('s', submitted.job.jobId, 4, { type: 'cancel' }, Date.now()), JobError);
     const newJob = jobs.submit('s', { idempotencyKey: 'new', kind: 'pi-workspace', spec: { prompt: 'read', workspaceId: 'fixture-workspace', cwd: '.' } }, Date.now());
     next.markUncertain('shutdown wait expired'); next.release();
-    assert.equal(jobs.get('s', newJob.job.jobId).state, 'unknown');
+    assert.equal(jobs.get('s', newJob.job.jobId).state, 'accepted');
     assert.throws(() => jobs.submit('s', { idempotencyKey: 'other', kind: 'pi-workspace', spec: { prompt: 'read', workspaceId: 'fixture-workspace', cwd: '.' } }, Date.now()), JobError);
     console.log('Job owner: PASS live/uncertain host rejection, killed host recovery, stale owner fencing and shutdown uncertainty');
   } finally {

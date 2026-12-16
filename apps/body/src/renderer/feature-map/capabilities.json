@@ -99,6 +99,7 @@
         "evidence": [
           "apps/backend/src/motor/jobs/neural/job-handler.ts",
           "apps/backend/src/motor/resources/resource-pool.service.ts",
+          "apps/backend/src/motor/jobs/persistence/job-queue.repository.ts",
           "apps/backend/src/brain/agent/worker/pi-workspace-executor.ts",
           "apps/body/src/renderer/src/pages/chat-panel/index.vue"
         ],
@@ -109,12 +110,12 @@
           "topic:motor.job.cancel",
           "event:motor.job.changed"
         ],
-        "expansion": "资源池已通过独立测试。当前派发仍为单槽，后续接入统一调度与队列视图。"
+        "expansion": "资源池与 v7 队列存储已验证，重启按当前步骤核对。实际派发仍为单槽，后续接入统一调度与队列视图。"
       },
       "user": {
         "summary": "任务受理后可以用同一个 ID 查状态、取消和取结果。",
         "entry": "陪伴会话任务卡、Agent 测试及设置内的授权目录",
-        "limits": "会话任务卡使用约 1.5 秒轮询。后端同时提供推送事件。清除任务卡只移除界面引用，仍无通用提交和历史清理入口。"
+        "limits": "当前一次只能受理一份工作。重启后，未派发的工作会重新检查，执行结果不明的步骤不会自动重跑。清除任务卡只移除界面引用。"
       }
     },
     {

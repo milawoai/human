@@ -65,7 +65,9 @@ export class JobDispatcher {
   async shutdown(timeoutMs = 10_000): Promise<boolean> {
     for (const [jobId, handle] of this.handles) {
       try {
-        if (handle.kind === DURABLE_JOB_KIND) handle.shutdownController.abort();
+        if (handle.kind === DURABLE_JOB_KIND || this.repository.get(handle.scopeKey, jobId).state === 'accepted') {
+          handle.shutdownController.abort();
+        }
         else this.cancel(handle.scopeKey, jobId);
       } catch (error) { this.diagnostic(error); }
     }
@@ -114,8 +116,7 @@ export class JobDispatcher {
       const accepted = this.repository.get(scopeKey, jobId);
       if (accepted.state !== 'accepted') return; // cancellation already won; do not load a model
       if (handle.shutdownController.signal.aborted) {
-        this.changed(this.repository.transition(scopeKey, jobId, accepted.seq,
-          { type: 'interrupt', reason: 'Host shutdown before dispatch' }, Date.now()));
+        // No dispatch intent exists. The next host can safely revalidate the queued work.
         return;
       }
       const spec = this.repository.executionSpec(scopeKey, jobId);

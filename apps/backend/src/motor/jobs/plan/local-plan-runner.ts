@@ -66,11 +66,31 @@ export class LocalPlanRunner {
     if (this.stopping) throw new JobError('JOB_NOT_READY', 'Plan runner is stopping');
     const receipt = this.store.admit(scope, { kind: 'test' }, request, input => preflight(input, this.tools), Date.now());
     const current = this.status(scope, receipt.jobId);
-    if (!receipt.reused) {
-      const task = this.run(scope, receipt.jobId).catch(this.reportError).finally(() => this.running.delete(task));
-      this.running.add(task);
-    }
+    if (!receipt.reused) this.schedule(scope, receipt.jobId);
     return { ...receipt, state: current.state, seq: current.seq };
+  }
+
+  checkPending(scope: string, id: string) {
+    const { plan, steps } = this.store.read(scope, id);
+    const index = steps.findIndex(row => row.state !== 'succeeded');
+    const step = plan.steps[index];
+    if (!step || steps[index].stepId !== step.id || steps[index].state !== 'pending') {
+      throw new JobError('JOB_INVALID_TRANSITION', 'No pending step');
+    }
+    const tool = this.tools.resolve(step.toolId, step.version);
+    if (!tool) throw new JobError('JOB_EXECUTOR_UNAVAILABLE', 'Tool unavailable after restart');
+    const committed = new Map(steps.flatMap(row => row.outputs ? [[row.stepId, row.outputs] as const] : []));
+    const inputs = Object.fromEntries(Object.entries(step.inputs).map(([name, value]) => [name, inputValue(value, committed)]));
+    if (Object.keys(inputs).length !== Object.keys(tool.inputs).length ||
+      Object.entries(tool.inputs).some(([name, type]) => typeof inputs[name] !== type)) {
+      throw new JobError('JOB_INVALID_INPUT', 'Tool input contract changed');
+    }
+    tool.validate?.(inputs);
+  }
+
+  schedule(scope: string, jobId: string) {
+    const task = this.run(scope, jobId).catch(this.reportError).finally(() => this.running.delete(task));
+    this.running.add(task);
   }
 
   status(scope: string, id: string) {
@@ -97,9 +117,10 @@ export class LocalPlanRunner {
   }
 
   private async run(scope: string, id: string) {
-    const { plan, seq } = this.store.read(scope, id);
+    const { plan, steps: saved, seq } = this.store.read(scope, id);
     let version = seq;
-    for (const step of plan.steps) {
+    for (const [index, step] of plan.steps.entries()) {
+      if (saved[index]?.state === 'succeeded') continue;
       await yieldExecution();
       if (this.stopping) return;
       const started = this.store.beginStep(scope, id, version, Date.now());

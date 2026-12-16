@@ -1,3 +1,4 @@
+import { admissionLimit, managedStates } from '../persistence/job-queue.repository';
 import { randomUUID } from 'node:crypto';
 import type { DataSource } from 'typeorm';
 import { JobError } from '../jobs.errors';
@@ -18,7 +19,7 @@ export class JobRepository {
   private initialized = false;
 
   constructor(source: DataSource, private readonly ownerInstanceId: string, private readonly capacity = 5000,
-    private readonly maxPromptChars = DEFAULT_JOB_PROMPT_MAX_CHARS) {
+    private readonly maxPromptChars = DEFAULT_JOB_PROMPT_MAX_CHARS, private readonly maxManagedJobs?: number) {
     this.db = jobDatabase(source);
     if (!ownerInstanceId.trim() || !Number.isSafeInteger(capacity) || capacity < 1
       || !Number.isSafeInteger(maxPromptChars) || maxPromptChars < 1) {
@@ -43,18 +44,18 @@ export class JobRepository {
     return jobTransaction(this.db, () => {
       const row = this.db.prepare('SELECT * FROM motor_jobs WHERE scope_key = ? AND idempotency_key = ?')
         .get(scopeKey, input.idempotencyKey) as JobRow | undefined;
-      const busy = !!this.db.prepare("SELECT 1 FROM motor_jobs WHERE state IN ('accepted','running','awaiting_approval','cancelling') OR execution_fenced=1 LIMIT 1").get();
+      const busy = admissionLimit(this.db, this.maxManagedJobs);
       const decision = decideJobAdmission(request, row ? { scopeKey: row.scope_key,
         idempotencyKey: row.idempotency_key, specHash: row.spec_hash, jobId: row.job_id, state: row.state } : undefined, busy);
       if (decision.kind === 'reuse') return { job: jobSnapshot(row!), reused: true };
       assertJobOwner(this.db, this.ownerInstanceId);
-      const count = this.db.prepare("SELECT count(*) AS n FROM motor_jobs WHERE state NOT IN ('accepted','running','awaiting_approval','cancelling')")
+      const count = this.db.prepare(`SELECT count(*) AS n FROM motor_jobs WHERE state NOT IN ${managedStates}`)
         .get() as { n: number };
       if (count.n >= this.capacity) throw new JobError('JOB_CAPACITY', 'Job retention limit reached; explicit maintenance is required');
       const jobId = randomUUID();
       this.db.prepare(`INSERT INTO motor_jobs (job_id, scope_key, idempotency_key, spec_hash, spec_json, kind,
-        state, seq, owner_instance_id, created_at) VALUES (?, ?, ?, ?, ?, ?, 'accepted', 1, ?, ?)`)
-        .run(jobId, scopeKey, input.idempotencyKey, request.specHash, JSON.stringify(input.spec), input.kind, this.ownerInstanceId, now);
+        state, seq, owner_instance_id, created_at, enqueued_at) VALUES (?, ?, ?, ?, ?, ?, 'accepted', 1, ?, ?, ?)`)
+        .run(jobId, scopeKey, input.idempotencyKey, request.specHash, JSON.stringify(input.spec), input.kind, this.ownerInstanceId, now, now);
       return { job: jobSnapshot(this.row(scopeKey, jobId)), reused: false };
     });
   }
@@ -160,8 +161,10 @@ export class JobRepository {
       const row = this.ownedRow(scopeKey, jobId);
       const current = jobSnapshot(row);
       const next = transitionJob(current, seq, event, now);
-      if (event.type === 'continue' && this.db.prepare("SELECT 1 FROM motor_jobs WHERE state IN ('accepted','running','awaiting_approval','cancelling') OR execution_fenced=1 LIMIT 1").get()) {
-        throw new JobError('JOB_BUSY', 'Another Job is active');
+      if (event.type === 'continue') {
+        const limit = admissionLimit(this.db, this.maxManagedJobs);
+        if (limit) throw new JobError(limit === 'full' ? 'JOB_QUEUE_FULL' : 'JOB_BUSY', 'No admission capacity');
+        this.db.prepare('UPDATE motor_jobs SET enqueued_at=? WHERE job_id=?').run(now, jobId);
       }
       if (row.state === 'awaiting_approval' && event.type === 'cancel') {
         this.db.prepare("UPDATE motor_job_approvals SET status='invalidated', decided_at=? WHERE job_id=? AND status='pending'")

@@ -1,3 +1,5 @@
+import { MotorResourcePool } from '../../resources/resource-pool.service';
+import { JobQueueRepository } from '../persistence/job-queue.repository';
 import { PlanTools } from '../plan/plan-tools';
 import { Injectable, Logger, OnModuleInit, OnApplicationBootstrap, BeforeApplicationShutdown } from '@nestjs/common';
 import { DataSource } from 'typeorm';
@@ -41,7 +43,8 @@ export class JobsHostService implements OnModuleInit, OnApplicationBootstrap, Be
   private scopeKey = '';
   private promptMaxChars = 0;
 
-  constructor(private readonly source: DataSource, private readonly events: JobEvents, readonly planTools: PlanTools = new PlanTools()) {}
+  constructor(private readonly source: DataSource, private readonly events: JobEvents, readonly planTools: PlanTools = new PlanTools(),
+    private readonly pool: MotorResourcePool = new MotorResourcePool()) {}
 
   onModuleInit(): void {
     try {
@@ -86,7 +89,13 @@ export class JobsHostService implements OnModuleInit, OnApplicationBootstrap, Be
       this.scopeKey = createHash('sha256').update(JSON.stringify([
         process.getuid?.() ?? 'local', runtimeIdentity.deploymentId,
       ])).digest('hex');
+      const queue = new JobQueueRepository(jobDatabase(this.source));
+      const fences = queue.listFencedResources();
+      for (const fence of fences) {
+        for (const key of fence.resourceKeys) this.pool.installFence(fence.fenceId, key, 'Unconfirmed previous execution');
+      }
       for (const job of recovered) {
+        if (job.state === 'accepted' || String(job.kind) === 'execution-plan') continue;
         let state = job;
         if (job.kind === DURABLE_JOB_KIND) {
           const recoveryScope = this.repository!.recoveryScope(job.jobId);
@@ -104,6 +113,36 @@ export class JobsHostService implements OnModuleInit, OnApplicationBootstrap, Be
           if (outcome) state = this.repository!.settle(recoveryScope, job.jobId, job.seq, outcome, Date.now());
         }
         try { this.events.changed(state); } catch { this.logger.warn('Job recovery notification failed'); }
+      }
+      // Transitional guard: the current production dispatchers support a single active job.
+      const candidates = queue.listDispatchableCandidates();
+      if (candidates.length > 1 || (candidates.length && fences.length)) {
+        throw new JobError('JOB_NOT_READY', 'Pending work requires resource-aware dispatch');
+      }
+      for (const item of candidates) {
+        try {
+          if (item.scopeKey !== this.scopeKey) throw new Error('Deployment scope changed');
+          if (item.kind === 'execution-plan') {
+            if (process.env.HUMAN_ENABLE_PLAN_JOBS !== '1') throw new Error('Plan pilot disabled');
+            this.plans!.checkPending(item.scopeKey, item.jobId);
+          } else {
+            const spec = this.repository!.executionSpec(item.scopeKey, item.jobId);
+            if (!this.resolveWorkspace || this.resolveWorkspace(spec.workspaceId, spec.workspace, spec.cwd) !== spec.workspaceId) {
+              throw new Error('Workspace changed');
+            }
+            if ('agentId' in spec) {
+              if (!this.agentProfiles) throw new Error('Missing profiles');
+              this.agentProfiles.require(spec.agentId);
+            }
+            if (item.kind === DURABLE_JOB_KIND) this.requireDurable();
+            this.registry.require(this.repository!.get(item.scopeKey, item.jobId).kind);
+          }
+        } catch {
+          queue.rejectPending(runtimeIdentity.instanceId, item.jobId, item.seq, 'Startup preflight failed');
+          continue;
+        }
+        if (item.kind === 'execution-plan') this.plans!.schedule(item.scopeKey, item.jobId);
+        else this.dispatcher!.schedule(item.scopeKey, this.repository!.get(item.scopeKey, item.jobId));
       }
       this.accepting = true;
     } catch (error) {
