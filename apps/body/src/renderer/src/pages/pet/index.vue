@@ -200,6 +200,14 @@ const openContextMenu = (event: MouseEvent) => {
     y: Math.min(event.clientY, window.innerHeight - 86)
   }
   menuVisible.value = true
+  void nextTick(() => {
+    const menu = document.querySelector<HTMLElement>('.pet-context-menu')
+    if (!menu) return
+    menuPosition.value = {
+      x: Math.max(0, Math.min(event.clientX, window.innerWidth - menu.offsetWidth)),
+      y: Math.max(0, Math.min(event.clientY, window.innerHeight - menu.offsetHeight))
+    }
+  })
 }
 
 const closeContextMenu = () => {
@@ -816,6 +824,7 @@ onMounted(() => {
       @click.stop
       @contextmenu.prevent
     >
+      <Button size="small" severity="secondary" @click="closeContextMenu(); ipc.jobQueue.openQueue()">后台任务</Button>
       <!-- Tools 子菜单 -->
       <div class="menu-item-with-submenu">
         <Button

@@ -8,10 +8,11 @@ import { themeDefinitions } from '../../apps/body/src/shared/theme'
 app.setPath('userData', process.env.HUMAN_TEST_USER_DATA!)
 const root = process.env.HUMAN_TEST_ROOT!
 const pages = [
-  ['pet-settings', '.pet-settings-page'], ['config', '.config-page'], ['hello', '.hello-content'],
+  ['pet-settings', '.pet-settings-page'], ['job-queue', '.queue'], ['hello', '.hello-content'],
   ['pet', '.pet-stage'], ['hearing-panel', '.hearing-panel'], ['chat-panel', '.chat-panel-container'], ['agent-panel', '.agent-panel']
 ]
 const windows: BrowserWindow[] = []
+let settled = false
 const rgb = (value: string) => 'rgb(' + [1, 3, 5].map(index => parseInt(value.slice(index, index + 2), 16)).join(', ') + ')'
 async function read(window: BrowserWindow, selector: string) {
   return window.webContents.executeJavaScript(`(() => {
@@ -49,6 +50,20 @@ app.whenReady().then(async () => {
           { name: 'Local', model: 'local-chat', models: ['local-chat'], baseUrl: 'http://127.0.0.1:11434' }
         ] } }
         if (channel === 'agent-listSessions') return { success: true, data: [] }
+        if (channel === 'agent-requestPlanJob' && args[0] === 'result' && args[1] === 'sample') {
+          return {success:true, data:{steps:[{stepId:'report', outputs:{report:'已保存的第一步'}}]}}
+        }
+        if (channel === 'jobQueue-snapshot') return { success: true, data: {
+          limits: { runningCount: 1, running: 4, managedCount: 2, managed: 50 },
+          resources: [{ key: 'instance:qwen3-mlx', holders: [{ class: 'interactive' }], activeCount: 1, capacity: 1, drainingCount: 0 }],
+          jobs: [
+            { jobId: 'sample', kind: 'execution-plan', title: '合成语音', state: settled ? 'cancelled' : 'running', source: 'test',
+              createdAt: Date.now(), currentStepId: 'speech', capabilities: { canWithdraw: !settled },
+              waiting: settled ? undefined : { kind: 'resource_busy', since: Date.now(), resourceKey: 'instance:qwen3-mlx', aheadCount: 1 },
+              steps: [{ stepId: 'report', toolName: '生成报告', state: 'succeeded' }, { stepId: 'speech', toolName: '合成语音', state: settled ? 'skipped' : 'pending' }] },
+            { jobId: 'legacy', kind: 'agent-delegation', agentId: 'Claude Code', state: 'running', createdAt: Date.now(), capabilities: { canCancel: true } }
+          ]
+        } }
         // Business operations are disabled; this fixture checks visual state only.
         return { success: false, msg: `Theme fixture: ${channel} unavailable` }
       })
@@ -56,15 +71,19 @@ app.whenReady().then(async () => {
     if (process.env.HUMAN_TEST_RESTORE === '1') {
       assert.equal(theme.status().id, 'paper-white')
       assert.equal(theme.status().fontScale, 1.125)
-      const restored = await create('config', '.config-page')
+      const restored = await create('job-queue', '.queue')
       assert.equal(await restored.webContents.executeJavaScript('window.api.initialTheme.id'), 'paper-white')
-      assert.equal((await read(restored, '.config-page')).fontSize, '18px')
+      assert.equal((await read(restored, '.queue')).fontSize, '18px')
       console.log('THEME_RESTART_PASS=' + JSON.stringify(theme.status()))
       app.exit(0)
       return
     }
     assert.equal(theme.status().id, themeDefinitions.defaultTheme)
     for (const [page, selector] of pages) await create(page, selector)
+    const queue = windows[pages.findIndex(([page]) => page === 'job-queue')]
+    const queueText = await queue.webContents.executeJavaScript("document.querySelector('.queue').innerText")
+    assert.match(queueText, /前方 1 项/)
+    assert.match(queueText, /撤回任务/)
     for (const [id, scale] of [['dark', 1], ['light', 1.25], ['paper-white', 1.25], ['forest-night', 1], ['harbor', 1], ['dark', 1]] as const) {
       await windows[0].webContents.executeJavaScript(`(() => { const select = document.querySelector('.theme-settings select'); select.value = ${JSON.stringify(id)}; select.dispatchEvent(new Event('change', {bubbles:true})); })()`)
       await sleep(100)
@@ -79,7 +98,7 @@ app.whenReady().then(async () => {
         assert(value.fontFamily.includes('PingFang SC'), pages[index][0])
         if (['hello', 'pet'].includes(pages[index][0])) assert.equal(value.bodyBackground, 'rgba(0, 0, 0, 0)')
         else assert.equal(value.background, rgb(palette.bg), pages[index][0])
-        if (['config', 'pet-settings', 'agent-panel'].includes(pages[index][0])) assert.equal(value.padding, `${32 * scale}px`, pages[index][0] + ' page padding')
+        if (['job-queue', 'pet-settings', 'agent-panel'].includes(pages[index][0])) assert.equal(value.padding, `${32 * scale}px`, pages[index][0] + ' page padding')
         if (pages[index][0] === 'pet-settings') assert.equal(value.gap, `${24 * scale}px`)
         if (pages[index][0] === 'hello') assert.equal(value.radius, '16px')
         if (pages[index][0] !== 'pet') assert.equal(value.color, rgb(palette.text), pages[index][0])
@@ -89,34 +108,47 @@ app.whenReady().then(async () => {
       const infoButton = await windows[0].webContents.executeJavaScript(`(() => { const style = getComputedStyle(document.querySelector('.p-button-info')); return [style.backgroundColor, style.color]; })()`)
       assert.deepEqual(infoButton, [rgb(palette['info-soft']), rgb(palette.info)])
       writeFileSync(`/private/tmp/human-theme-${id}.png`, (await windows[1].webContents.capturePage()).toPNG())
+      if (id === 'harbor') writeFileSync('/private/tmp/human-s6-harbor.png', (await queue.webContents.capturePage()).toPNG())
       console.log('THEME_SYNC_PASS=' + JSON.stringify({ id, scale, pages: snapshots.length }))
     }
     const spatialOverride = await windows[1].webContents.insertCSS(':root { --human-space-page: 48px !important; }')
-    assert.equal((await read(windows[1], '.config-page')).padding, '48px')
+    assert.equal((await read(windows[1], '.queue')).padding, '48px')
     await windows[1].webContents.removeInsertedCSS(spatialOverride)
     // Read computed layout at a small viewport and largest text size.
     theme.set({ id: 'paper-white', fontScale: 1.25 })
     windows[1].setSize(640, 640)
     await sleep(350)
     const layout = await windows[1].webContents.executeJavaScript(`(() => {
-      const root = document.querySelector('.config-page'), card = document.querySelector('.detail');
+      const root = document.querySelector('.queue'), card = document.querySelector('.queue aside');
       return { padding: getComputedStyle(card).paddingTop, radius: getComputedStyle(card).borderTopLeftRadius,
-        direction: getComputedStyle(document.querySelector('.layout')).flexDirection,
+        direction: getComputedStyle(document.querySelector('.queue .columns')).flexDirection,
         width: root.scrollWidth, viewport: root.clientWidth };
     })()`)
     assert.equal(layout.padding, '30px'); assert.equal(layout.radius, '12px')
     assert.equal(layout.direction, 'column'); assert(layout.width <= layout.viewport, JSON.stringify(layout))
     writeFileSync('/private/tmp/human-theme-layout-narrow.png', (await windows[1].webContents.capturePage()).toPNG())
     console.log('THEME_LAYOUT_PASS=' + JSON.stringify(layout))
+    settled = true
+    queue.webContents.send('queue:refresh', true)
+    const visible = async (selector: string, text: string) => {
+      for (let i = 0; i < 60; i++) {
+        if (await queue.webContents.executeJavaScript('document.querySelector(' + JSON.stringify(selector) + ')?.innerText.includes(' + JSON.stringify(text) + ')')) return
+        await sleep(50)
+      }
+      throw Error('Queue did not display ' + text)
+    }
+    await visible('.queue footer', '查看结果')
+    await queue.webContents.executeJavaScript("document.querySelector('.queue footer button').click()")
+    await visible('.queue .output', '已保存的第一步')
     const before = theme.status()
     assert.throws(() => theme.set({ id: 'invalid', fontScale: 1 }))
     assert.deepEqual(theme.status(), before)
     theme.set({ id: 'paper-white', fontScale: 1.125 })
-    const late = await create('config', '.config-page')
-    assert.equal((await read(late, '.config-page')).theme, 'paper-white')
+    const late = await create('job-queue', '.queue')
+    assert.equal((await read(late, '.queue')).theme, 'paper-white')
     await late.webContents.reload()
     await sleep(400)
-    assert.equal((await read(late, '.config-page')).fontSize, '18px')
+    assert.equal((await read(late, '.queue')).fontSize, '18px')
     console.log('THEME_INHERIT_PASS=' + JSON.stringify(theme.status()))
     app.exit(0)
   } catch (error) { console.error(error); app.exit(1) }

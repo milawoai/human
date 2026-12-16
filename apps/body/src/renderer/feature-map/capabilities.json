@@ -8,7 +8,7 @@
       "title": "任务中断后继续",
       "category": "任务与执行",
       "implementation": "wired",
-      "desktopExposure": "test_only",
+      "desktopExposure": "limited",
       "priorityHint": "next",
       "runtimePrerequisites": [
         "backend",
@@ -36,7 +36,7 @@
       },
       "user": {
         "summary": "关闭应用后，可以手动继续仍待执行的只读测试任务。",
-        "entry": "Agent 测试 → Durable Job 恢复",
+        "entry": "托盘或 Live2D 右键 → 后台任务 → 继续。试点提交在 Agent 测试 → Durable Job 恢复",
         "limits": "只读测试可手动继续。普通陪伴会话和外部委派尚未接入恢复。执行中取消和超时的实际停止语义需回归。"
       }
     },
@@ -72,7 +72,7 @@
       },
       "user": {
         "summary": "可以让已接入的子 Agent 做只读工程分析并在聊天中查看结果。",
-        "entry": "陪伴会话 → 子 Agent 任务卡",
+        "entry": "陪伴会话 → 子 Agent 任务卡，或托盘与 Live2D 右键菜单 → 后台任务",
         "limits": "输入要求工程路径；Job 宿主统一解析授权目录。Claude、OpenCode、ZCode 的真人回测覆盖不同。"
       }
     },
@@ -81,10 +81,11 @@
       "title": "后台任务与报告",
       "category": "任务与执行",
       "implementation": "wired",
-      "desktopExposure": "limited",
+      "desktopExposure": "daily",
       "priorityHint": "next",
       "runtimePrerequisites": [
-        "backend"
+        "backend",
+        "queue-owner"
       ],
       "availableNow": true,
       "pilot": false,
@@ -97,6 +98,8 @@
           "human-5au"
         ],
         "evidence": [
+          "apps/body/src/main/services/jobQueue/index.ts",
+          "apps/body/src/renderer/src/components/job-queue/JobQueuePanel.vue",
           "apps/backend/src/motor/jobs/neural/job-handler.ts",
           "apps/backend/src/motor/jobs/neural/job-queue.controller.ts",
           "apps/backend/src/motor/jobs/neural/job-events.ts",
@@ -109,6 +112,8 @@
         "interfaces": [
           "topic:motor.job.submit",
           "topic:motor.job.get",
+          "ipc:jobQueue-openQueue",
+          "ipc:jobQueue-snapshot",
           "topic:motor.job.queue.get",
           "topic:motor.job.result",
           "topic:motor.job.cancel",
@@ -117,12 +122,12 @@
           "event:motor.job.queue.changed",
           "http:GET /runtime/jobs/queue"
         ],
-        "expansion": "旧任务与计划步骤统一调度，默认最多在管 50 个、并行 4 个。审批让出运行名额，保留独占资源。后端统一队列查询、取消接口与计划事件已接入，桌面队列视图待接入。"
+        "expansion": "旧任务与计划步骤统一调度，默认最多在管 50 个、并行 4 个。审批让出运行名额，保留独占资源。后端统一队列查询、取消接口与计划事件已接入，桌面队列已接入，待真人回测。"
       },
       "user": {
         "summary": "任务受理后可以用同一个 ID 查状态、取消和取结果。",
-        "entry": "陪伴会话任务卡、Agent 测试及设置内的授权目录",
-        "limits": "任务可以排队，不争用同一资源的任务可以并行。桌面暂时没有统一队列视图。重启后，未派发的工作会重新检查，执行结果不明的步骤不会自动重跑。清除任务卡只移除界面引用。"
+        "entry": "托盘菜单或 Live2D 右键菜单 → 后台任务",
+        "limits": "任务可以排队，不争用同一资源的任务可以并行。可查看等待原因、按权限撤回或取消任务、继续已中断的可恢复任务。重启后，未派发的工作会重新检查，执行结果不明的步骤不会自动重跑。清除任务卡只移除界面引用。"
       }
     },
     {
@@ -684,10 +689,11 @@
       "title": "通用后台任务",
       "category": "任务与执行",
       "implementation": "wired",
-      "desktopExposure": "test_only",
+      "desktopExposure": "limited",
       "priorityHint": "next",
       "runtimePrerequisites": [
         "backend",
+        "queue-owner",
         "plan-job-pilot"
       ],
       "availableNow": true,
@@ -701,6 +707,8 @@
           "human-43t"
         ],
         "evidence": [
+          "apps/body/src/main/services/jobQueue/index.ts",
+          "apps/body/src/renderer/src/components/job-queue/JobQueuePanel.vue",
           "apps/backend/src/motor/jobs/plan/plan-job.controller.ts",
           "apps/backend/src/motor/motor-tool-runner/core/tool-executor.ts",
           "apps/backend/scripts/job-tool-leases-smoke.ts",
@@ -716,11 +724,11 @@
           "event:motor.job.changed",
           "event:motor.job.settled"
         ],
-        "expansion": "后端已补齐计划取消与队列查询，桌面队列面板与取消入口待 Slice 6 接入；后续按需接入更多工具，步骤恢复作为执行能力选项。"
+        "expansion": "后端已补齐计划取消与队列查询，桌面队列支持撤回和按能力取消；后续按需接入更多工具，步骤恢复作为执行能力选项。"
       },
       "user": {
         "summary": "统计字符并生成报告，或提交语音合成任务，按任务号查询和播放。",
-        "entry": "Agent 测试 → 通用 Job",
+        "entry": "托盘或 Live2D 右键 → 后台任务。试点提交仍在 Agent 测试 → 通用 Job。",
         "limits": "语音合成需要启用 qwen3-mlx。与回复播报使用同一引擎时，任务等待引擎空闲再执行。音频缓存可能失效。"
       }
     }
@@ -746,6 +754,7 @@
     }
   },
   "prerequisiteDefinitions": {
+    "queue-owner": "统一队列需由当前 Electron 托管后端。外接后端暂不支持此窗口。",
     "backend": "需要兼容的后端。源码启动可托管，打包态托管解析直接拒绝，需连接外部后端。",
     "companion-pi": "陪伴会话默认 legacy。Pi 会话持久化和委派需 HUMAN_COMPANION_RUNTIME=pi。发布时需核对有效配置。",
     "desktop-approval": "运行期文件审批需 Electron 托管后端提供审批通道。",

@@ -1,0 +1,30 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+// @ts-expect-error Node strip-types needs a .ts extension.
+import { group, resourceStatus, waitReason, type Job, type Resource } from './jobQueue.ts'
+
+const job: Job = {
+  jobId: 'example', kind: 'execution-plan', title: '多步计划', state: 'running',
+  createdAt: 1, enqueuedAt: 2, seq: 3,
+  capabilities: { canWithdraw: true, canContinue: false, canCancel: false }
+}
+const resource: Resource = {
+  key: 'engine', holders: [{ class: 'interactive', ownerId: 'private-session' }],
+  capacity: 4, drainingCount: 0, activeCount: 1, interactiveWaitingCount: 0, fenced: false
+}
+
+test('between steps a running plan can be queued, approvals stay separate', () => {
+  assert.equal(group(job), 1)
+  assert.equal(group({ state:'running' }), 0)
+  assert.equal(group({ state:'awaiting_approval', waiting:{kind:'approval', since:1} }), 0)
+  for (const state of ['interrupted','unknown','future']) assert.equal(group({state}), 2)
+  for (const state of ['cancelling','timing_out']) assert.equal(group({state}), 3)
+  for (const state of ['succeeded','cancelled','failed']) assert.equal(group({state}), 4)
+})
+test('only resource queues use reported ordering, never infer from capacity', () => {
+  const waiting = { kind:'resource_busy', resourceKey:'engine', since:1, aheadCount:2 }
+  assert.equal(waitReason({...job, waiting}, [resource]), 'engine · 前台正在使用 · 前方 2 项')
+  assert.equal(waitReason({...job, waiting:{...waiting, kind:'global_capacity'}}, [resource]), '等待空闲执行名额')
+  assert.match(resourceStatus({...resource, fenced:true, drainingCount:1}), /隔离/)
+  assert.match(resourceStatus({...resource, drainingCount:1}), /停止/)
+})

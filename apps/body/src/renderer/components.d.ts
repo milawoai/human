@@ -25,6 +25,7 @@ declare module 'vue' {
     InputGroupAddon: typeof import('primevue/inputgroupaddon')['default']
     InputNumber: typeof import('primevue/inputnumber')['default']
     InputText: typeof import('primevue/inputtext')['default']
+    JobQueuePanel: typeof import('./src/components/job-queue/JobQueuePanel.vue')['default']
     LanguageSwitcher: typeof import('./src/components/LanguageSwitcher.vue')['default']
     ListInput: typeof import('./src/components/form/ListInput.vue')['default']
     ModelConfigPanel: typeof import('./src/components/ModelConfigPanel.vue')['default']

@@ -1,3 +1,4 @@
+import { openQueue } from './services/jobQueue'
 import { app, Menu, nativeImage, Tray } from 'electron'
 import trayIconPath from '../../resources/tray-capterTemplate@2x.png?asset'
 import { savePetSettings } from './services/config'
@@ -42,6 +43,10 @@ export const refreshTrayMenu = async () => {
       {
         label: '打开 Live2D',
         click: openPetWindow
+      },
+      {
+        label: '后台任务',
+        click: () => { void openQueue().catch(error => console.error('[Queue]', error)) }
       },
       {
         label: getServerMenuLabel(serverState),

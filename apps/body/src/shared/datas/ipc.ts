@@ -17,6 +17,10 @@ export const defineHandlers = {
     applyConfig: { servicesName: 'backend-lifecycle', desc: '应用固定端口与启动策略' },
     openSettings: { servicesName: 'backend-lifecycle', desc: '打开后端诊断设置' }
   },
+  jobQueue: {
+    openQueue: { desc: '打开后台任务' },
+    snapshot: { servicesName: 'backend-lifecycle', desc: '获取任务队列和资源状态' }
+  },
   jobWorkspaces: {
     getSettings: { servicesName: 'job-workspaces', desc: '读取 Job 授权目录与默认目录' },
     addDirectory: { servicesName: 'job-workspaces', desc: '选择并授权 Job 目录' },
