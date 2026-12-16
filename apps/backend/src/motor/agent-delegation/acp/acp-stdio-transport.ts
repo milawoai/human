@@ -25,7 +25,7 @@ export class AcpStdioTransport {
 
   constructor(private readonly profile: AcpAgentProfile, private readonly options: LaunchOptions) {}
 
-  start(): void {
+  start(recordProcess?: (pid: number, group: boolean) => void): void {
     if (this.child) throw new Error('ACP transport already started');
     this.child = spawn(this.profile.executable, [...this.profile.args], {
       cwd: this.options.cwd,
@@ -46,6 +46,7 @@ export class AcpStdioTransport {
     this.child.once('close', (code, signal) => {
       this.failAll(new Error(`ACP process exited (code=${code ?? 'none'}, signal=${signal ?? 'none'}, stderrBytes=${this.stderrBytes})`));
     });
+    if (this.child.pid) recordProcess?.(this.child.pid, this.processGroup);
   }
 
   request(method: string, params: unknown, timeoutMs = REQUEST_TIMEOUT_MS): Promise<unknown> {
@@ -75,7 +76,7 @@ export class AcpStdioTransport {
         const terminated = await Promise.race([this.closed.then(() => true), delay(timeoutMs).then(() => false)]);
         if (!terminated) {
           this.signalTree('SIGKILL');
-          await Promise.race([this.closed, delay(timeoutMs)]);
+          await this.closed; // Never release a scheduler lease on a signal alone.
         }
       }
     }

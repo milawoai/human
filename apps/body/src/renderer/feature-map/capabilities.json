@@ -88,7 +88,7 @@
       ],
       "availableNow": true,
       "pilot": false,
-      "verification": "static_review",
+      "verification": "existing_test_evidence",
       "knownIssues": [],
       "maintainer": {
         "tracking": [
@@ -100,6 +100,7 @@
           "apps/backend/src/motor/jobs/neural/job-handler.ts",
           "apps/backend/src/motor/resources/resource-pool.service.ts",
           "apps/backend/src/motor/jobs/persistence/job-queue.repository.ts",
+          "apps/backend/src/motor/jobs/scheduler/job-scheduler.service.ts",
           "apps/backend/src/brain/agent/worker/pi-workspace-executor.ts",
           "apps/body/src/renderer/src/pages/chat-panel/index.vue"
         ],
@@ -110,12 +111,12 @@
           "topic:motor.job.cancel",
           "event:motor.job.changed"
         ],
-        "expansion": "计划步骤和直接工具调用已共享资源池。后台仍为单槽，后续接入统一调度与队列视图。"
+        "expansion": "旧任务与计划步骤统一调度，默认最多在管 50 个、并行 4 个。审批让出运行名额，保留独占资源。队列查询和桌面视图待接入。"
       },
       "user": {
         "summary": "任务受理后可以用同一个 ID 查状态、取消和取结果。",
         "entry": "陪伴会话任务卡、Agent 测试及设置内的授权目录",
-        "limits": "当前一次只能受理一份工作。重启后，未派发的工作会重新检查，执行结果不明的步骤不会自动重跑。清除任务卡只移除界面引用。"
+        "limits": "任务可以排队，不争用同一资源的任务可以并行。桌面暂时没有统一队列视图。重启后，未派发的工作会重新检查，执行结果不明的步骤不会自动重跑。清除任务卡只移除界面引用。"
       }
     },
     {

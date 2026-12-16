@@ -28,8 +28,9 @@ const INITIAL_PLAN_BUDGET_MS = 900_000;
 
 /** Internal admission. The caller owns authentication, tool preflight and dispatch. */
 export class PlanStore {
-  constructor(private readonly db: Database, private readonly ownerInstanceId: string,
-    private readonly capacity = 5000, private readonly maxManagedJobs?: number) {}
+  constructor(private readonly db: Database, readonly ownerInstanceId: string,
+    private readonly capacity = 5000, private readonly maxManagedJobs?: number) { this.queue = new JobQueueRepository(db); }
+  readonly queue: JobQueueRepository;
 
   admit(scopeKey: string, source: PlanSource, raw: unknown,
     freeze: (request: PlanRequest) => readonly FrozenStep[], now: number): { jobId: string; reused: boolean } {
@@ -100,7 +101,7 @@ export class PlanStore {
       if (identity && (!identity.resourceKeys.length || identity.resourceKeys.some(key => !key.trim()))) {
         throw new JobError('JOB_INVALID_INPUT', 'External execution requires resource keys');
       }
-      if (!new JobQueueRepository(this.db).isDispatchable(jobId)) {
+      if (!this.queue.isDispatchable(jobId)) {
         throw new JobError('JOB_INVALID_TRANSITION', 'Job is not available for dispatch');
       }
       const next = this.db.prepare(`SELECT step_id,state FROM motor_job_plan_steps
@@ -110,9 +111,58 @@ export class PlanStore {
       const key = randomUUID();
       this.db.prepare(`UPDATE motor_job_plan_steps SET state='running',attempt=attempt+1,execution_key=?,execution_identity_json=?
         WHERE job_id=? AND step_id=?`).run(key, identity ? JSON.stringify(identity) : null, jobId, next.step_id);
-      this.db.prepare(`UPDATE motor_jobs SET state='running',seq=seq+1,started_at=COALESCE(started_at,?)
+      this.db.prepare(`UPDATE motor_jobs SET state='running',waiting_json=NULL,seq=seq+1,started_at=COALESCE(started_at,?)
         WHERE job_id=?`).run(now, jobId);
       return { stepId: next.step_id, executionKey: key, seq: seq + 1 };
+    });
+  }
+
+  cancel(scope: string, jobId: string, seq: number, cancellable: boolean) {
+    return jobTransaction(this.db, () => {
+      const job = this.execution(scope, jobId, seq);
+      if (!['accepted', 'running'].includes(job.state)) return;
+      const pending = this.queue.isDispatchable(jobId);
+      if (!pending && !cancellable) throw new JobError('JOB_CANCEL_UNSUPPORTED', 'Running tool cannot be interrupted');
+      const now = Date.now();
+      if (pending) this.skipPending(jobId);
+      this.db.prepare(`UPDATE motor_jobs SET state=?,seq=seq+1,waiting_json=NULL,cancel_requested_at=?,finished_at=?
+        WHERE job_id=?`).run(pending ? 'cancelled' : 'cancelling', now, pending ? now : null, jobId);
+      return seq + 1;
+    });
+  }
+
+  private skipPending(jobId: string) {
+    this.db.prepare("UPDATE motor_job_plan_steps SET state='skipped' WHERE job_id=? AND state='pending'").run(jobId);
+  }
+
+  markStepTimingOut(scope: string, id: string, seq: number, key: string, reason: string) {
+    return jobTransaction(this.db, () => {
+      const job = this.execution(scope, id, seq);
+      if (job.state !== 'running' || !this.db.prepare(`UPDATE motor_job_plan_steps SET state='timing_out'
+        WHERE job_id=? AND execution_key=? AND state='running'`).run(id, key).changes) {
+        throw new JobError('JOB_STALE_VERSION', 'Attempt changed before timeout');
+      }
+      this.db.prepare(`UPDATE motor_jobs SET state='timing_out',seq=seq+1,timeout_requested_at=?,reason=? WHERE job_id=?`)
+        .run(Date.now(), reason, id);
+      return seq + 1;
+    });
+  }
+
+  loseAttempt(scope: string, id: string, seq: number, key: string, resourceKeys: string[]) {
+    return jobTransaction(this.db, () => {
+      const job = this.execution(scope, id, seq);
+      const now = Date.now();
+      const reason = 'Tool did not stop within the grace period';
+      const code = job.state === 'cancelling' ? 'JOB_CANCEL_UNCONFIRMED' : 'TOOL_TIMEOUT';
+      const error = JSON.stringify({ code, message: reason });
+      if (!['timing_out', 'cancelling'].includes(job.state) || !this.db.prepare(`UPDATE motor_job_plan_steps
+        SET state='needs_reconciliation',error_json=? WHERE job_id=? AND execution_key=? AND state IN ('running','timing_out')`)
+        .run(error, id, key).changes) throw new JobError('JOB_STALE_VERSION', 'Attempt changed before fencing');
+      this.skipPending(id);
+      const fence = resourceKeys.length ? JSON.stringify({ fenceId: key, resourceKeys, reason, fencedAt: now,
+        executionIdentity: { resourceKeys } }) : null;
+      this.db.prepare(`UPDATE motor_jobs SET state='unknown',seq=seq+1,finished_at=?,reason=?,error_json=?,
+        execution_fenced=?,fence_json=? WHERE job_id=?`).run(now, reason, error, fence ? 1 : 0, fence, id);
     });
   }
 
@@ -128,16 +178,21 @@ export class PlanStore {
     }) : null;
     return jobTransaction(this.db, () => {
       const job = this.execution(scope, jobId, seq);
-      if (job.state !== 'running') throw new JobError('JOB_INVALID_TRANSITION', 'Job has no running plan step');
+      const cancelled = job.state === 'cancelling';
+      const timeout = job.state === 'timing_out';
+      if (timeout && (outcome.state !== 'failed' || outcome.error.code !== 'TOOL_TIMEOUT')) {
+        throw new JobError('JOB_INVALID_TRANSITION', 'Late output cannot replace timeout');
+      }
+      if (!cancelled && !timeout && job.state !== 'running') throw new JobError('JOB_INVALID_TRANSITION', 'Job has no running plan step');
       const updated = this.db.prepare(`UPDATE motor_job_plan_steps SET state=?,result_json=?,error_json=?
-        WHERE job_id=? AND execution_key=? AND state='running'`).run(outcome.state, result, error, jobId, executionKey);
+        WHERE job_id=? AND execution_key=? AND state=?`).run(cancelled ? 'cancelled' : outcome.state,
+          cancelled ? null : result, cancelled ? null : error, jobId, executionKey, timeout ? 'timing_out' : 'running');
       if (updated.changes !== 1) throw new JobError('JOB_STALE_VERSION', 'Plan step attempt changed before result commit');
-      if (outcome.state === 'failed') this.db.prepare(`UPDATE motor_job_plan_steps SET state='skipped'
-        WHERE job_id=? AND state='pending'`).run(jobId);
+      if (cancelled || outcome.state === 'failed') this.skipPending(jobId);
       const remaining = this.db.prepare(`SELECT 1 FROM motor_job_plan_steps WHERE job_id=? AND state='pending'`).get(jobId);
-      const state = outcome.state === 'failed' ? 'failed' : remaining ? 'running' : 'succeeded';
-      this.db.prepare(`UPDATE motor_jobs SET state=?,seq=seq+1,finished_at=?,error_json=? WHERE job_id=?`)
-        .run(state, state === 'running' ? null : now, error, jobId);
+      const state = cancelled ? 'cancelled' : outcome.state === 'failed' ? 'failed' : remaining ? 'running' : 'succeeded';
+      this.db.prepare(`UPDATE motor_jobs SET state=?,seq=seq+1,finished_at=?,error_json=?,reason=?,enqueued_at=CASE WHEN ? THEN ? ELSE enqueued_at END WHERE job_id=?`)
+        .run(state, state === 'running' ? null : now, cancelled ? null : error, timeout ? 'TOOL_TIMEOUT' : null, Number(!!remaining), now, jobId);
       return { seq: seq + 1, state };
     });
   }

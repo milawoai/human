@@ -20,8 +20,8 @@ export class AcpClient {
 
   private readonly profile: AcpAgentProfile;
 
-  async start(): Promise<void> {
-    this.transport.start();
+  async start(recordProcess?: (pid: number, group: boolean) => void): Promise<void> {
+    this.transport.start(recordProcess);
     const response = await this.transport.request('initialize', {
       protocolVersion: 1,
       clientInfo: { name: 'human-agent-host', version: '1.0.0' },

@@ -46,7 +46,7 @@ export class AgentDelegationExecutor implements JobExecutor<'agent-delegation'> 
           } catch { return false; }
         });
       });
-      await client.start();
+      await client.start(context.recordExternalProcess);
       if (profile.authenticationMethodId) await client.authenticate(profile.authenticationMethodId);
       assertGrant();
       sessionId = await client.newSession(cwd);

@@ -161,6 +161,12 @@ export class JobRepository {
       const row = this.ownedRow(scopeKey, jobId);
       const current = jobSnapshot(row);
       const next = transitionJob(current, seq, event, now);
+      if (event.type === 'dispatch' && current.kind === 'agent-delegation') {
+        const resourceKeys = ['agent:' + current.agentId];
+        const intent = { fenceId: randomUUID(), resourceKeys, executionIdentity: { resourceKeys },
+          reason: 'External execution has not confirmed termination', fencedAt: now };
+        this.db.prepare('UPDATE motor_jobs SET fence_json=? WHERE job_id=?').run(JSON.stringify(intent), jobId);
+      }
       if (event.type === 'continue') {
         const limit = admissionLimit(this.db, this.maxManagedJobs);
         if (limit) throw new JobError(limit === 'full' ? 'JOB_QUEUE_FULL' : 'JOB_BUSY', 'No admission capacity');
@@ -175,6 +181,17 @@ export class JobRepository {
     });
   }
 
+  recordExternalProcess(scope: string, id: string, pid: number, processGroup: boolean) {
+    jobTransaction(this.db, () => {
+      this.ownedRow(scope, id);
+      const saved = this.db.prepare(`UPDATE motor_jobs SET fence_json=json_set(fence_json,
+        '$.executionIdentity.pid',?, '$.executionIdentity.processGroupId',?, '$.executionIdentity.observedAt',?)
+        WHERE job_id=? AND kind='agent-delegation' AND state='running' AND fence_json IS NOT NULL`)
+        .run(pid, processGroup ? pid : null, Date.now(), id);
+      if (!saved.changes) throw new JobError('JOB_STALE_VERSION', 'External execution intent changed');
+    });
+  }
+
   settle(scopeKey: string, jobId: string, seq: number, outcome: WorkerOutcome, now: number): JobSnapshot {
     this.ready();
     return jobTransaction(this.db, () => {
@@ -182,6 +199,7 @@ export class JobRepository {
       // Validate lifecycle/CAS before allocating any result record.
       const next = transitionJob(jobSnapshot(row), seq, { type: 'settle', outcome: outcome.outcome, error: outcome.error }, now);
       next.resultRef = insertJobResult(this.db, jobId, outcome, now);
+      if (row.kind === 'agent-delegation') this.db.prepare('UPDATE motor_jobs SET fence_json=NULL WHERE job_id=?').run(jobId);
       this.update(row, next);
       return next;
     });
@@ -206,10 +224,11 @@ export class JobRepository {
   }
 
   private update(row: JobRow, next: JobSnapshot): void {
-    const result = this.db.prepare(`UPDATE motor_jobs SET state = ?, seq = ?, started_at = ?, finished_at = ?,
+    const result = this.db.prepare(`UPDATE motor_jobs SET waiting_json = ?, state = ?, seq = ?, started_at = ?, finished_at = ?,
       cancel_requested_at = ?, result_ref = ?, error_json = ?, reason = ?, progress_json = ?
       WHERE job_id = ? AND scope_key = ? AND state = ? AND seq = ? AND owner_instance_id = ?`)
-      .run(next.state, next.seq, next.startedAt ?? null, next.finishedAt ?? null, next.cancelRequestedAt ?? null,
+      .run(next.state === 'awaiting_approval' ? JSON.stringify({ kind: 'approval', since: Date.now() }) : null,
+        next.state, next.seq, next.startedAt ?? null, next.finishedAt ?? null, next.cancelRequestedAt ?? null,
         next.resultRef ?? null, next.error ? JSON.stringify(next.error) : null, next.reason ?? null,
         next.progress ? JSON.stringify(next.progress) : null,
         row.job_id, row.scope_key, row.state, row.seq, this.ownerInstanceId);

@@ -6,6 +6,9 @@ import { JobsHostService } from '../src/motor/jobs/core/jobs-host.service';
 import { verifyJobApproval } from './job-approval-cases';
 
 async function main() {
+  process.env.HUMAN_JOB_MAX_GLOBAL_RUNNING_UNITS = '1';
+  process.env.HUMAN_JOB_MAX_MANAGED_JOBS = '3';
+  process.env.HUMAN_ENABLE_PLAN_JOBS = '1';
   const f = await jobHttpFixture();
   const socket = io(`${f.baseUrl}/neural`, { transports: ['websocket'], autoConnect: false });
   const events: Array<{ topic: string; payload: { jobId: string; state: string; seq: number } }> = [];
@@ -53,21 +56,29 @@ async function main() {
       spec: { workspace: f.directory, cwd: '.', prompt: 'read' } })).code, 'JOB_WORKSPACE_DENIED');
     const waiting = await submit('wait', 'WAIT_FOR_CANCEL');
     await pollJob(f, waiting.data.jobId, state => state === 'running');
-    assert.equal((await submit('busy')).code, 'JOB_BUSY');
+    const queued = await submit('queued');
+    assert.equal(queued.success, true);
+    assert.equal((await f.trigger('motor.job.get', { jobId: queued.data.jobId })).data.state, 'accepted');
+    assert.equal((await f.trigger('motor.job.cancel', { jobId: queued.data.jobId })).data.job.state, 'cancelled');
+    const host = f.app.get(JobsHostService);
+    const plan = host.submitPlan({ schemaVersion: 1, idempotencyKey: 'mixed-queue',
+      steps: [{ id: 'words', toolId: 'text.count', version: '1', inputs: { text: { literal: 'abc' } } }] });
     const foreground = await f.trigger('brain.agent.run', { sessionId: 'front-job-test', userText: 'FRONTEND_PING', toolPreset: 'none' });
     assert.equal(foreground.success, true, JSON.stringify(foreground));
     assert.equal(foreground.data.runStatus, 'succeeded');
     assert.equal((await f.trigger('motor.job.get', { jobId: waiting.data.jobId })).data.state, 'running', 'foreground does not consume or settle the Job slot');
+    assert.equal(host.planStatus(plan.jobId).state, 'accepted', 'both paths share the global limit');
     const cancel = await f.trigger('motor.job.cancel', { jobId: waiting.data.jobId });
     assert.equal(cancel.data.job.state, 'cancelling');
     const cancelled = await pollJob(f, waiting.data.jobId, state => state === 'cancelled');
     await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(host.planResult(plan.jobId).steps[0].outputs?.count, 3);
     const settled = events.filter(e => e.topic === 'motor.job.settled');
     assert.ok(settled.some(e => e.payload.jobId === done.jobId && e.payload.seq === done.seq));
     assert.ok(settled.some(e => e.payload.jobId === cancelled.jobId && e.payload.seq === cancelled.seq));
     const versions = events.filter(e => e.topic === 'motor.job.changed' && e.payload.jobId === done.jobId).map(e => e.payload.seq);
     assert.ok(versions.length >= 3 && versions.every((seq, i) => !i || seq > versions[i - 1]));
-    console.log('Job HTTP/WS: PASS actual Nest/Neural + Pi SDK, submit/get/result/cancel, replay, busy, path guard and sequenced events');
+    console.log('Job HTTP/WS: PASS actual Nest/Neural + Pi SDK, submit/get/result/cancel, replay, withdrawal, path guard and sequenced events');
     const submitTimes: number[] = [], getTimes: number[] = [];
     for (let i = 0; i < 100; i++) {
       let start = performance.now();

@@ -12,10 +12,16 @@ export class StepFailure extends Error {
 export interface PlanToolCapabilities {
   cancellableInFlight?: boolean;
   resumable?: boolean;
+  survivesHost?: boolean;
 }
 
 export function resolvePlanToolResources(tool: PlanTool, inputs: Values): readonly ResourceRequirement[] {
-  if (typeof tool.resources === 'function') return tool.resources(inputs);
+  if (typeof tool.resources === 'function') {
+    const derived = tool.resources(inputs);
+    if (!tool.providerInstanceId) return derived;
+    const key = 'instance:' + tool.providerInstanceId;
+    return derived.some(req => req.key === key) ? derived : [...derived, { key }];
+  }
   return tool.resources ?? [{ key: 'instance:' + (tool.providerInstanceId ?? tool.toolId) }];
 }
 
@@ -84,7 +90,7 @@ export function ttsSource(registry: ToolRegistry, executor: ToolExecutor): PlanT
     toolId: id + '.' + capability, version: '1.0', name: descriptor.name,
     inputs: { text: 'string' }, outputs: { artifactKind: 'string', path: 'string', format: 'string' },
     providerInstanceId: id, resources: [{ key: 'instance:' + id, defaultCapacity: 1 }],
-    capabilities: { cancellableInFlight: false },
+    capabilities: { cancellableInFlight: false, survivesHost: true },
     timeoutMs: timeout + 5000,
     validate({ text }) {
       if (typeof text !== 'string' || !text.trim() || text.length > 2000) throw new StepFailure('JOB_INVALID_INPUT', '合成文本需为 1 至 2000 个字符');

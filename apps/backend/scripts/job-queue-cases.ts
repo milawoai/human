@@ -135,7 +135,7 @@ export async function queueCases(directory: string) {
   ])).digest('hex');
   try {
     await crashBetweenSteps(directory, scope);
-    for (const scenario of ['first', 'inflight', 'unavailable', 'capacity', 'legacy', 'continued']) {
+    for (const scenario of ['first', 'inflight', 'unavailable', 'capacity', 'legacy', 'continued', 'external']) {
       const source = new DataSource({ type: 'better-sqlite3', database: join(directory, scenario + '.db') });
       await source.initialize();
       const db = jobDatabase(source);
@@ -148,6 +148,21 @@ export async function queueCases(directory: string) {
         new JobOwner(source, identity).acquire();
         const store = new PlanStore(db, 'old', 5000, 2);
         const queue = new JobQueueRepository(db);
+        if (scenario === 'external') {
+          const { job } = old.submit(scope, { kind: 'agent-delegation', idempotencyKey: 'acp', spec: {
+            agentId: 'claude-code', mode: 'read-only', workspaceId: 'test', cwd: '.', prompt: 'hello',
+          } }, 10);
+          old.transition(scope, job.jobId, job.seq, { type: 'dispatch' }, 11);
+          old.recordExternalProcess(scope, job.jobId, 43210, true);
+          assert.equal(queue.listFencedResources().length, 0);
+          host.onModuleInit();
+          await host.onApplicationBootstrap();
+          assert.equal(host.get(job.jobId).state, 'unknown');
+          assert(pool.inspect('agent:claude-code').fenced);
+          const identity = queue.listFencedResources()[0].executionIdentity as { processGroupId: number };
+          assert.equal(identity.processGroupId, 43210);
+          continue;
+        }
         if (scenario === 'continued') {
           const { job } = old.submit(scope, { kind: 'pi-workspace-durable', idempotencyKey: 'resume', spec: {
             workspaceId: 'test', cwd: '.', prompt: 'hello',

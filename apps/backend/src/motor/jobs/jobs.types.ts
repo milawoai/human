@@ -49,6 +49,7 @@ export type JobExecutionContext = {
     signal: AbortSignal;
     shutdownSignal?: AbortSignal;
     previouslyStarted?: boolean;
+    recordExternalProcess?(pid: number, processGroup: boolean): void;
     progress(update: JobProgress): Promise<void>;
     approve?(target: JobApprovalTarget): Promise<boolean>;
   };

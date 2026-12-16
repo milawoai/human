@@ -1,3 +1,4 @@
+import { schedulerCases } from './job-scheduler-smoke';
 import { toolLeaseCases } from './job-tool-leases-smoke';
 import assert from 'node:assert/strict';
 import { MotorResourcePool } from '../src/motor/resources/resource-pool.service';
@@ -112,6 +113,7 @@ async function main() {
   for (const lease of await multi) pool.release(lease);
   assert.deepEqual(pool.snapshot(), []);
   await toolLeaseCases();
+  await schedulerCases();
   console.log('Job resources smoke passed');
 }
 // The production timeout is unref'ed. Keep the test alive until every assertion ran.

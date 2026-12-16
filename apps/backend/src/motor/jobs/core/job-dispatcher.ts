@@ -1,3 +1,4 @@
+import type { UnitExecutionContext } from '../scheduler/job-scheduler.service';
 import { DURABLE_JOB_KIND, type JobSnapshot, type WorkerOutcome } from '../jobs.types';
 import type { JobRepository } from '../persistence/job.repository';
 import { JobError } from '../jobs.errors';
@@ -14,6 +15,7 @@ interface DispatchHandle {
   finished: Promise<void>;
 }
 interface DispatchOptions {
+  wake?: () => void;
   runTimeoutMs?: number;
   changed?: (job: JobSnapshot) => void | Promise<void>;
   diagnostic?: (error: unknown) => void;
@@ -33,18 +35,30 @@ export class JobDispatcher {
   }
 
   schedule(scopeKey: string, job: JobSnapshot): void {
-    if (this.handles.has(job.jobId)) return;
+    if (this.options.wake) {
+      this.changed(job);
+      this.options.wake();
+    } else {
+      void this.dispatch(scopeKey, job);
+      this.changed(job);
+    }
+  }
+
+  dispatch(scopeKey: string, job: JobSnapshot, ctx?: UnitExecutionContext): Promise<void> {
+    const existing = this.handles.get(job.jobId);
+    if (existing) return existing.finished;
     let finish!: () => void;
     const handle: DispatchHandle = { scopeKey, kind: job.kind, shutdownController: new AbortController(), controller: new AbortController(),
       finished: new Promise<void>(resolve => { finish = resolve; }) };
     this.handles.set(job.jobId, handle);
-    setImmediate(() => {
-      void this.run(scopeKey, job.jobId, handle).catch(error => this.diagnostic(error)).finally(() => {
+    const start = () => {
+      void this.run(scopeKey, job.jobId, handle, ctx).catch(error => this.diagnostic(error)).finally(() => {
         this.handles.delete(job.jobId);
         finish();
       });
-    });
-    this.changed(job);
+    };
+    if (ctx) start(); else setImmediate(start);
+    return handle.finished;
   }
 
   cancel(scopeKey: string, jobId: string): { requested: boolean; job: JobSnapshot } {
@@ -53,6 +67,7 @@ export class JobDispatcher {
     const requested = next.seq !== current.seq;
     if (requested) {
       this.changed(next);
+      this.options.wake?.();
       if (next.state === 'cancelling') this.handles.get(jobId)?.controller.abort();
     }
     return { requested, job: next };
@@ -78,7 +93,7 @@ export class JobDispatcher {
     } finally { if (timer) clearTimeout(timer); }
   }
 
-  private async run(scopeKey: string, jobId: string, handle: DispatchHandle): Promise<void> {
+  private async run(scopeKey: string, jobId: string, handle: DispatchHandle, ctx?: UnitExecutionContext): Promise<void> {
     let budget: ReturnType<typeof setTimeout> | undefined;
     let remaining = this.timeoutMs;
     let started = 0;
@@ -130,6 +145,7 @@ export class JobDispatcher {
         if (budgetExhausted) throw new JobError('JOB_BUDGET_EXCEEDED', 'Job execution budget exhausted');
         outcome = await executor.execute(spec, { jobId, signal: handle.controller.signal,
           shutdownSignal: handle.shutdownController.signal, previouslyStarted: accepted.startedAt !== undefined,
+          recordExternalProcess: (pid, group) => this.repository.recordExternalProcess(scopeKey, jobId, pid, group),
           progress: update => progress.update(update),
           approve: async target => {
             clearTimeout(budget);
@@ -137,9 +153,15 @@ export class JobDispatcher {
             try {
               if (remaining <= 0) this.cancel(scopeKey, jobId);
               return await requestApproval(this.repository, scopeKey, jobId, target,
-                handle.controller.signal, job => this.changed(job));
+                handle.controller.signal, job => {
+                  if (job.state === 'awaiting_approval') ctx?.yieldSlot();
+                  this.changed(job);
+                });
             } finally {
-              if (!handle.controller.signal.aborted) startBudget();
+              if (!handle.controller.signal.aborted) {
+                await ctx?.reclaimGlobalSlot(handle.controller.signal);
+                startBudget();
+              }
             }
           } });
       } catch (error) {

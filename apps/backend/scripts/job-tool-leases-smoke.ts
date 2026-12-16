@@ -54,6 +54,8 @@ export async function toolLeaseCases() {
     assert.deepEqual(resolvePlanToolResources({ ...base, providerInstanceId: 'legacy', resources: undefined }, {}), [{ key: 'instance:legacy' }]);
     assert.deepEqual(resolvePlanToolResources({ ...base, resources: v => [{ key: 'directory:' + v.dir }] }, { dir: 'one' }),
       [{ key: 'directory:one' }]);
+    assert.deepEqual(resolvePlanToolResources({ ...base, providerInstanceId: 'fixture',
+      resources: () => [{ key: 'workspace:a' }] }, {}), [{ key: 'workspace:a' }, { key: 'instance:fixture' }]);
     const id = submit('first', 'hold');
     await turn(() => calls.length === 1);
     assert.equal(pool.inspect(key).holders[0].ownerId, id);

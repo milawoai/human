@@ -73,7 +73,7 @@ export class JobOwner {
       const state = row.kind === DURABLE_JOB_KIND ? 'interrupted' : 'unknown';
       const finishedAt = state === 'unknown' ? now : null;
       const recoveryReason = row.state === 'interrupted' ? row.reason ?? reason : reason;
-      const result = this.db.prepare(`UPDATE motor_jobs SET state=?, seq=seq+1, finished_at=?, reason=?, owner_instance_id=?
+      const result = this.db.prepare(`UPDATE motor_jobs SET state=?, waiting_json=NULL, seq=seq+1, finished_at=?, reason=?, owner_instance_id=?
         WHERE job_id=? AND owner_instance_id=? AND state=? AND seq=?`)
         .run(state, finishedAt, recoveryReason, this.identity.instanceId, row.job_id, row.owner_instance_id, row.state, row.seq);
       if (result.changes !== 1) throw new JobError('JOB_STALE_VERSION', 'Recovery conflicted with an execution update');

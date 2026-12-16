@@ -1,3 +1,4 @@
+import type { ResourceBusyInfo } from '../../resources/resource.types';
 import type { Database } from 'better-sqlite3';
 import { JobError } from '../jobs.errors';
 import { insertJobResult } from './job-result';
@@ -8,7 +9,7 @@ const managed = new Set(['accepted', 'running', 'awaiting_approval', 'cancelling
 export const managedStates = `('${[...managed].join("','")}')`;
 export function isManagedState(state: string): boolean { return managed.has(state); }
 
-// Until the scheduler owns dispatch, production callers retain the software single-slot limit.
+// Standalone legacy stores can still opt into single-slot admission by omitting max.
 export function admissionLimit(db: Database, max?: number): boolean | 'full' {
   if (max === undefined) {
     return !!db.prepare(`SELECT 1 FROM motor_jobs WHERE state IN ${managedStates} OR execution_fenced=1 LIMIT 1`).get();
@@ -67,6 +68,23 @@ export class JobQueueRepository {
       }>;
   }
 
+  wait(owner: string, item: { jobId: string; seq: number; stepId: string | null },
+    kind: 'global_capacity' | 'resource_busy', busy?: ResourceBusyInfo, aheadCount?: number) {
+    return jobTransaction(this.db, () => {
+      assertJobOwner(this.db, owner);
+      const row = this.db.prepare(`SELECT waiting_json FROM motor_jobs j WHERE job_id=? AND seq=?
+        AND owner_instance_id=? AND ${eligible}`).get(item.jobId, item.seq, owner) as { waiting_json: string | null } | undefined;
+      if (!row) return;
+      const previous = JSON.parse(row.waiting_json ?? 'null');
+      const since: number = previous?.kind === kind && previous.resourceKey === busy?.key ? previous.since : Date.now();
+      const blockerSummary = busy && (busy.fenced ? 'fenced' : busy.drainingCount ? 'draining'
+        : busy.interactiveWaitingCount ? 'interactive' : 'occupied');
+      const waiting = JSON.stringify({ kind, since, resourceKey: busy?.key, stepId: item.stepId ?? undefined, aheadCount, blockerSummary });
+      if (waiting !== row.waiting_json) this.db.prepare('UPDATE motor_jobs SET waiting_json=? WHERE job_id=?').run(waiting, item.jobId);
+      return since;
+    });
+  }
+
   listByScope(scopeKey: string, recent = 50) {
     if (!Number.isSafeInteger(recent) || recent < 0) throw new RangeError('Invalid history limit');
     const rows = this.db.prepare(`SELECT j.job_id jobId,j.kind,j.state,j.seq,j.enqueued_at enqueuedAt,
@@ -104,10 +122,12 @@ export class JobQueueRepository {
       const kind = this.db.prepare('SELECT kind FROM motor_jobs WHERE job_id=?').pluck().get(jobId);
       const resultRef = kind === 'execution-plan' ? null :
         insertJobResult(this.db, jobId, { outcome: 'failed', error: failure }, now);
-      const changed = this.db.prepare(`UPDATE motor_jobs SET state='failed',finished_at=?,seq=seq+1,
+      const changed = this.db.prepare(`UPDATE motor_jobs SET state='failed',waiting_json=NULL,finished_at=?,seq=seq+1,
         reason=?,error_json=?,result_ref=? WHERE owner_instance_id=? AND job_id=? AND seq=?`)
         .run(now, reason, JSON.stringify(failure), resultRef, owner, jobId, seq);
       if (!changed.changes) throw new JobError('JOB_STALE_VERSION', 'Pending Job changed');
+      this.db.prepare(`UPDATE motor_job_plan_steps SET state='failed',error_json=? WHERE job_id=? AND position=(
+        SELECT min(position) FROM motor_job_plan_steps WHERE job_id=? AND state='pending')`).run(JSON.stringify(failure), jobId, jobId);
       this.db.prepare(`UPDATE motor_job_plan_steps SET state='skipped' WHERE job_id=? AND state='pending'`).run(jobId);
     });
   }

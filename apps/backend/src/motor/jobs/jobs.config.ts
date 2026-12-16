@@ -14,3 +14,17 @@ export function configuredJobJsonBodyLimit(env: NodeJS.ProcessEnv = process.env)
   const promptChars = configuredJobPromptMaxChars(env) ?? DEFAULT_JOB_PROMPT_MAX_CHARS;
   return `${promptChars * 4 + 16_384}b`;
 }
+
+export function schedulerLimits(env: NodeJS.ProcessEnv = process.env) {
+  function positive(name: string, fallback: number) {
+    const raw = env[name];
+    if (raw === undefined) return fallback;
+    if (!/^\d+$/.test(raw) || Number(raw) < 1 || Number(raw) > 2147483647) throw new RangeError(name);
+    return Number(raw);
+  }
+  return {
+    managed: positive('HUMAN_JOB_MAX_MANAGED_JOBS', 50),
+    running: positive('HUMAN_JOB_MAX_GLOBAL_RUNNING_UNITS', 4),
+    graceMs: positive('HUMAN_JOB_TIMEOUT_GRACE_MS', 15_000),
+  };
+}
