@@ -3,22 +3,20 @@ import { is } from '@electron-toolkit/utils'
 import { join } from 'node:path'
 import { io } from 'socket.io-client'
 import { TOPIC } from 'neural-topics'
-import { getNeuralTarget } from '../neural/impl/targets'
+import { getNeuralTarget, onNeuralTargetChanged } from '../neural/impl/targets'
 
 let panel: BrowserWindow | undefined
+let replayStatus: (() => void) | undefined
 
-function observe(window: BrowserWindow) {
+function observe(send: (online: boolean) => void) {
   const socket = io(getNeuralTarget(), { transports: ['websocket'], forceNew: true })
   const topics = [TOPIC.MOTOR_JOB_CHANGED, TOPIC.MOTOR_JOB_SETTLED, TOPIC.MOTOR_JOB_QUEUE_CHANGED]
-  const send = (online?: boolean) => {
-    if (!window.isDestroyed()) window.webContents.send('queue:refresh', online)
-  }
   socket.on('connect', () => socket.emit('register', {
     actor: { actorId: 'body-queue-' + crypto.randomUUID(), runtime: 'electron', system: 'body', module: 'job-queue' }
   }))
   socket.on('registered', () => socket.emit('subscribe', { topics, kinds: ['event'] }))
   socket.on('subscribed', data => send(Boolean(data?.success)))
-  socket.on('message', message => { if (topics.includes(message?.topic)) send() })
+  socket.on('message', message => { if (topics.includes(message?.topic)) send(true) })
   socket.on('disconnect', () => send(false))
   socket.on('connect_error', () => send(false))
   socket.on('error', () => send(false))
@@ -37,7 +35,7 @@ export async function openQueue() {
     if (panel.isMinimized()) panel.restore()
     panel.show()
     panel.focus()
-    panel.webContents.send('queue:refresh')
+    replayStatus?.()
     return
   }
   const window = new BrowserWindow({
@@ -46,15 +44,31 @@ export async function openQueue() {
     webPreferences: { preload: join(__dirname, '../preload/index.js'), sandbox: false }
   })
   panel = window
-  let stop: (() => void) | undefined
+  let subscribed = false
+  const replay = () => {
+    if (!window.isDestroyed()) window.webContents.send('queue:refresh', subscribed)
+  }
+  const update = (online: boolean) => {
+    subscribed = online
+    replay()
+  }
+  // The lazy route may mount after Socket.IO has already subscribed.
+  replayStatus = replay
+  window.webContents.ipc.on('queue:ready', replay)
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-  window.webContents.on('did-finish-load', () => {
-    stop?.()
-    stop = observe(window)
+  let stop = observe(update)
+  const unsubscribe = onNeuralTargetChanged(() => {
+    stop()
+    update(false)
+    stop = observe(update)
   })
   window.once('closed', () => {
-    stop?.()
-    if (panel === window) panel = undefined
+    unsubscribe()
+    stop()
+    if (panel === window) {
+      panel = undefined
+      replayStatus = undefined
+    }
   })
   window.once('ready-to-show', () => window.show())
   try {

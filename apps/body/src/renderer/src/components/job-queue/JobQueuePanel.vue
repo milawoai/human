@@ -58,8 +58,10 @@ function notify(_: unknown, connected?: boolean) {
   if (connected !== undefined) online.value = connected
   schedule()
 }
+let stopRefresh: (() => void) | undefined
 onMounted(() => {
-  window.electron.ipcRenderer.on('queue:refresh', notify)
+  stopRefresh = window.electron.ipcRenderer.on('queue:refresh', notify)
+  window.electron.ipcRenderer.send('queue:ready')
   window.addEventListener('focus', schedule)
   fallback = setInterval(() => { if (!online.value || error.value) schedule() }, 6000)
   void refresh()
@@ -69,7 +71,7 @@ onUnmounted(() => {
   clearTimeout(timer)
   clearInterval(fallback)
   window.removeEventListener('focus', schedule)
-  window.electron.ipcRenderer.off('queue:refresh', notify)
+  stopRefresh?.()
 })
 async function act(action: 'cancel'|'continue'|'result') {
   const job = active.value
@@ -165,7 +167,7 @@ async function act(action: 'cancel'|'continue'|'result') {
               <audio v-if="step.playbackUrl" controls :src="step.playbackUrl" @error="feedback='音频已过期或无法播放'" />
               <p v-else-if="step.outputs">{{ Object.values(step.outputs).join(' · ') }}</p>
             </template>
-            <p v-if="!result.report && !result.steps?.some(s => s.outputs)">没有可展示的输出。</p>
+            <p v-if="!result.report && !result.steps?.some(s => s.outputs || s.error || s.playbackUrl)">没有可展示的输出。</p>
           </section>
         </aside>
       </div>

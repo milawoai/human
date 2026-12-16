@@ -28,3 +28,23 @@ test('only resource queues use reported ordering, never infer from capacity', ()
   assert.match(resourceStatus({...resource, fenced:true, drainingCount:1}), /隔离/)
   assert.match(resourceStatus({...resource, drainingCount:1}), /停止/)
 })
+
+// @ts-expect-error Node strip-types needs a .ts extension.
+import { getNeuralTarget, setNeuralTarget, onNeuralTargetChanged } from '../main/services/neural/impl/targets.ts'
+
+test('notify observers once per effective port change and detach on close', () => {
+  const initial = getNeuralTarget()
+  const seen: string[] = []
+  const stop = onNeuralTargetChanged(() => seen.push(getNeuralTarget()))
+  const next = 'http://127.0.0.1:14005/neural'
+  try {
+    setNeuralTarget(initial)
+    setNeuralTarget(next)
+    setNeuralTarget(next)
+    assert.throws(() => setNeuralTarget('http://example.com/neural'))
+  } finally {
+    stop()
+    setNeuralTarget(initial)
+  }
+  assert.deepEqual(seen, [next])
+})

@@ -13,6 +13,7 @@ const pages = [
 ]
 const windows: BrowserWindow[] = []
 let settled = false
+let failedOutput = false
 const rgb = (value: string) => 'rgb(' + [1, 3, 5].map(index => parseInt(value.slice(index, index + 2), 16)).join(', ') + ')'
 async function read(window: BrowserWindow, selector: string) {
   return window.webContents.executeJavaScript(`(() => {
@@ -27,6 +28,9 @@ async function read(window: BrowserWindow, selector: string) {
 async function create(page: string, selector: string) {
   const window = new BrowserWindow({ show: false, width: 1100, height: 820, transparent: ['hello', 'pet'].includes(page),
     webPreferences: { preload: join(root, 'apps/body/out/preload/index.js'), sandbox: false } })
+  if (page === 'job-queue') {
+    window.webContents.ipc.on('queue:ready', () => window.webContents.send('queue:refresh', true))
+  }
   windows.push(window)
   await window.loadFile(join(root, 'apps/body/out/renderer/index.html'), { hash: `/${page}` })
   for (let i = 0; i < 100; i++) { if (await read(window, selector)) return window; await sleep(50) }
@@ -51,6 +55,7 @@ app.whenReady().then(async () => {
         ] } }
         if (channel === 'agent-listSessions') return { success: true, data: [] }
         if (channel === 'agent-requestPlanJob' && args[0] === 'result' && args[1] === 'sample') {
+          if (failedOutput) return { success: true, data: { steps: [{ stepId: 'report', error: { message: '工具执行失败' } }] } }
           return {success:true, data:{steps:[{stepId:'report', outputs:{report:'已保存的第一步'}}]}}
         }
         if (channel === 'jobQueue-snapshot') return { success: true, data: {
@@ -82,6 +87,7 @@ app.whenReady().then(async () => {
     for (const [page, selector] of pages) await create(page, selector)
     const queue = windows[pages.findIndex(([page]) => page === 'job-queue')]
     const queueText = await queue.webContents.executeJavaScript("document.querySelector('.queue').innerText")
+    assert.match(queueText, /实时更新/)
     assert.match(queueText, /前方 1 项/)
     assert.match(queueText, /撤回任务/)
     for (const [id, scale] of [['dark', 1], ['light', 1.25], ['paper-white', 1.25], ['forest-night', 1], ['harbor', 1], ['dark', 1]] as const) {
@@ -140,6 +146,19 @@ app.whenReady().then(async () => {
     await visible('.queue footer', '查看结果')
     await queue.webContents.executeJavaScript("document.querySelector('.queue footer button').click()")
     await visible('.queue .output', '已保存的第一步')
+    failedOutput = true
+    await queue.webContents.executeJavaScript("document.querySelector('.queue footer button').click()")
+    await visible('.queue .output', '工具执行失败')
+    assert.doesNotMatch(await queue.webContents.executeJavaScript("document.querySelector('.queue .output').innerText"), /没有可展示/)
+    const errors: string[] = []
+    queue.webContents.on('console-message', (_event, _level, message) => errors.push(message))
+    await queue.webContents.executeJavaScript("location.hash = '/hello'")
+    for (let i = 0; i < 60 && !await read(queue, '.hello-content'); i++) await sleep(50)
+    assert(await read(queue, '.hello-content'))
+    await queue.webContents.executeJavaScript("location.hash = '/job-queue'")
+    await visible('.queue header', '实时更新')
+    assert.doesNotMatch(errors.join(' '), /off is not a function|unmounted hook/)
+    console.log('THEME_QUEUE_REMOUNT_PASS=true')
     const before = theme.status()
     assert.throws(() => theme.set({ id: 'invalid', fontScale: 1 }))
     assert.deepEqual(theme.status(), before)
