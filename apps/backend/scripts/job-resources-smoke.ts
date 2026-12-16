@@ -29,6 +29,7 @@ async function main() {
   const stop = pool.onReleased(() => { calls++; });
   const first = pool.acquireInteractive(x, fg, { timeoutMs: 1000 });
   const second = pool.acquireInteractive(x, fg, { timeoutMs: 1000 });
+  assert.equal(pool.inspect("X").interactiveWaitingCount, 2);
   pool.release(a);
   pool.release(a);
   assert.equal(calls, 1);
@@ -66,10 +67,40 @@ async function main() {
   assert(!pool.tryAcquireAll([x], bg).ok);
   assert(!pool.tryAcquireAll([y], bg).ok);
   assert.equal(pool.inspect('X').holders.length, 1);
+  assert(pool.inspect('X').fenced);
   pool.clearFence('f');
   pool.clearFence('f');
   for (const lease of take(x, y)) pool.release(lease);
   assert.deepEqual(pool.snapshot(), []);
+  assert(!pool.inspect('X').fenced);
+  const [busy] = take(y);
+  const blocked = pool.tryAcquireAll([x, y], bg);
+  assert(!blocked.ok);
+  pool.replaceBackgroundWaiters([{ blockedBy: blocked.blockedBy, since: Date.now() - 30000 }]);
+  pool.release(await pool.acquireInteractive(x, fg, { timeoutMs: 0 }));
+  pool.release(busy);
+  const delayed = pool.acquireInteractive(y, fg, { timeoutMs: 500 });
+  assert.equal(pool.inspect('Y').interactiveWaitingCount, 1);
+  pool.replaceBackgroundWaiters([]);
+  pool.release(await delayed);
+  const [locked] = take(y);
+  const token = new AbortController();
+  let abortAgain!: () => void;
+  const listen = token.signal.addEventListener.bind(token.signal);
+  token.signal.addEventListener = (type, listener, options) => {
+    abortAgain = listener as () => void;
+    listen(type, listener, options);
+  };
+  const aborted = pool.acquireInteractive(y, fg, { timeoutMs: 500, signal: token.signal });
+  const last = pool.acquireInteractive(y, fg, { timeoutMs: 500 });
+  token.abort();
+  abortAgain();
+  await assert.rejects(aborted);
+  assert.equal(pool.inspect('Y').interactiveWaitingCount, 1);
+  pool.release(locked);
+  pool.release(await last);
   console.log('Job resources smoke passed');
 }
-main().catch(error => { console.error(error); process.exitCode = 1; });
+// The production timeout is unref'ed. Keep the test alive until every assertion ran.
+const watchdog = setTimeout(() => { throw new Error('Resource smoke stalled'); }, 5000);
+main().finally(() => clearTimeout(watchdog)).catch(error => { console.error(error); process.exitCode = 1; });

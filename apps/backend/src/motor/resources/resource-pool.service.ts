@@ -55,9 +55,11 @@ export class MotorResourcePool {
 
   inspect(key: string): ResourceBusyInfo {
     const info: ResourceBusyInfo = {
-      key, capacity: this.capacities.get(key) ?? 1, activeCount: 0, drainingCount: 0, holders: [],
+      key, fenced: false, interactiveWaitingCount: this.queues.get(key)?.length ?? 0,
+      capacity: this.capacities.get(key) ?? 1, activeCount: 0, drainingCount: 0, holders: [],
     };
     for (const lease of this.held.get(key)?.keys() ?? []) {
+      info.fenced ||= this.fenced.has(lease);
       const draining = lease.state === 'draining';
       info[draining ? 'drainingCount' : 'activeCount'] += lease.units;
       info.holders.push({ ...lease.holder, draining });
@@ -66,7 +68,7 @@ export class MotorResourcePool {
   }
 
   snapshot(): ResourceBusyInfo[] {
-    return [...this.held.keys()].map(key => this.inspect(key));
+    return [...new Set([...this.held.keys(), ...this.queues.keys()])].map(key => this.inspect(key));
   }
 
   private fits({ key, units, capacity }: Claim): boolean {
@@ -110,6 +112,18 @@ export class MotorResourcePool {
     return { ok: true, leases: claims.map(c => this.grant(c, holder)) };
   }
 
+  /** One complete scheduler scan. Only actual blockers count, never all requested keys. */
+  replaceBackgroundWaiters(blocked: Iterable<{ blockedBy: ResourceBusyInfo; since: number }>): void {
+    const next = new Map<string, number>();
+    for (const { blockedBy: { key }, since } of blocked) {
+      next.set(key, Math.min(next.get(key) ?? Infinity, since));
+    }
+    for (const key of this.oldest.keys()) {
+      if (!next.has(key)) this.reportBackgroundWaiter(key, undefined);
+    }
+    for (const [key, since] of next) this.reportBackgroundWaiter(key, since);
+  }
+
   reportBackgroundWaiter(key: string, since: number | undefined): void {
     if (since === undefined) this.oldest.delete(key);
     else this.oldest.set(key, since);
@@ -134,12 +148,17 @@ export class MotorResourcePool {
       this.queues.set(key, queue);
       const abort = () => waiter.finish(undefined, signal?.reason);
       const timer = setTimeout(() => waiter.finish(undefined, new Error('RESOURCE_WAIT_TIMEOUT')), timeoutMs);
+      timer.unref();
+      let settled = false;
       const waiter: Waiter = {
         claim, holder: { ...holder }, since,
         finish: (lease, error) => {
+          if (settled) return;
+          settled = true;
           clearTimeout(timer);
           signal?.removeEventListener('abort', abort);
-          queue.splice(queue.indexOf(waiter), 1);
+          const index = queue.indexOf(waiter);
+          if (index >= 0) queue.splice(index, 1);
           if (!queue.length) this.queues.delete(key);
           if (lease) resolve(lease);
           else {

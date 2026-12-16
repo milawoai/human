@@ -24,6 +24,8 @@ export interface ResourceLease {
 export interface ResourceBusyInfo {
   key: ResourceKey;
   capacity: number;
+  fenced: boolean;
+  interactiveWaitingCount: number;
   activeCount: number;
   drainingCount: number;
   holders: Array<LeaseHolder & { draining: boolean }>;
