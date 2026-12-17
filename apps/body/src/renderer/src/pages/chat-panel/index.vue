@@ -151,7 +151,7 @@ const refreshDelegationJob = async (jobId: string) => {
     }
     const snapshot = response.data
     card.state = String(snapshot.state || card.state)
-    card.progress = typeof snapshot.progress?.message === 'string' ? snapshot.progress.message : undefined
+    card.progress = card.state === 'running' && typeof snapshot.progress?.message === 'string' ? snapshot.progress.message : undefined
     card.agentId = String(snapshot.agentId || card.agentId || 'claude-code')
     card.error = typeof snapshot.error?.message === 'string' ? snapshot.error.message : undefined
     if (card.state === 'succeeded' && !card.report) {

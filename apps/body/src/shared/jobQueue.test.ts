@@ -54,3 +54,11 @@ test('notify observers once per effective port change and detach on close', () =
   }
   assert.deepEqual(seen, [next])
 })
+
+test('agent activity reminders only describe running jobs', () => {
+  const agent = { ...job, kind: 'agent-delegation', capabilities: undefined, progress: { message: '仍在等待' } }
+  assert.equal(waitReason(agent, []), '仍在等待')
+  assert.equal(waitReason({ ...agent, state: 'cancelled' }, []), '已取消')
+  assert.equal(waitReason({ ...agent, state: 'succeeded' }, []), '已完成')
+  assert.equal(waitReason({ ...agent, state: 'failed', error: { message: '进程退出' } }, []), '进程退出')
+})

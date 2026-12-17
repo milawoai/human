@@ -95,6 +95,8 @@ export class JobDispatcher {
 
   private async run(scopeKey: string, jobId: string, handle: DispatchHandle, ctx?: UnitExecutionContext): Promise<void> {
     let budget: ReturnType<typeof setTimeout> | undefined;
+    // External analyses may run for hours. Only explicit host budgets apply, including after approval.
+    const unlimited = handle.kind === 'agent-delegation' && this.options.runTimeoutMs === undefined;
     let remaining = this.timeoutMs;
     let started = 0;
     let reserved = 0;
@@ -118,6 +120,7 @@ export class JobDispatcher {
       }
     };
     const startBudget = () => {
+      if (unlimited) return;
       started = performance.now();
       budget = setTimeout(() => {
         try { this.cancel(scopeKey, jobId); } catch (error) { this.diagnostic(error); }
@@ -152,7 +155,7 @@ export class JobDispatcher {
           progress: update => progress.update(update),
           approve: async target => {
             clearTimeout(budget);
-            remaining -= performance.now() - started;
+            if (!unlimited) remaining -= performance.now() - started;
             try {
               if (remaining <= 0) this.cancel(scopeKey, jobId);
               return await requestApproval(this.repository, scopeKey, jobId, target,

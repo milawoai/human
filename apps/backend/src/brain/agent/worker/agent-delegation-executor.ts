@@ -52,7 +52,10 @@ export class AgentDelegationExecutor implements JobExecutor<'agent-delegation'> 
       sessionId = await client.newSession(cwd);
       if (signal.aborted) return { outcome: 'cancelled' };
       await context.progress({ message: `${profile.displayName} 正在处理任务` });
-      const result = await client.prompt(sessionId, spec.prompt, signal);
+      const result = await client.prompt(sessionId, spec.prompt, signal, activity => {
+        // Never forward raw tool arguments, model output or private reasoning to progress events.
+        void context.progress({ message: `${profile.displayName} ${activity}` }).catch(() => undefined);
+      });
       assertGrant();
       if (result.cancelled || signal.aborted) return { outcome: 'cancelled' };
       if (!result.text) return { outcome: 'failed', error: {
@@ -65,7 +68,7 @@ export class AgentDelegationExecutor implements JobExecutor<'agent-delegation'> 
         return { outcome: 'failed', error: { code: error.code, message: error.message } };
       }
       return { outcome: 'failed', error: {
-        code: 'AGENT_EXECUTION_FAILED', message: 'ACP Agent execution failed; inspect the host diagnostic log',
+        code: 'AGENT_EXECUTION_FAILED', message: 'ACP 委派执行异常，未收到可用的错误详情',
       } };
     } finally {
       if (client) await client.stop();
