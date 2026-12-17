@@ -194,10 +194,33 @@ app.whenReady().then(async () => {
     assert.deepEqual(historyAction, {ids:['sample']})
     await queue.webContents.executeJavaScript("document.querySelector('.queue header button').click()")
     await visible('.queue .filters','应用筛选')
-    await queue.webContents.executeJavaScript("document.querySelector('.queue .filters').requestSubmit()")
+    const filterLayout = () => queue.webContents.executeJavaScript(`(() => {
+      const form = document.querySelector('.queue .filters')
+      const rect = form.getBoundingClientRect()
+      const controls = [...form.querySelectorAll('input,select,button')]
+      return { height: rect.height, count: controls.length,
+        fits: form.scrollHeight <= form.clientHeight + 1 && controls.every(control => {
+          const box = control.getBoundingClientRect()
+          return box.top >= rect.top && box.bottom <= rect.bottom && box.left >= rect.left && box.right <= rect.right
+        }) }
+    })()`)
+    const basic = await filterLayout()
+    assert(basic.fits, JSON.stringify(basic))
+    await queue.webContents.executeJavaScript(`(() => {
+      const period = document.querySelector('.filters select[aria-label="完成日期"]')
+      period.value = 'custom'
+      period.dispatchEvent(new Event('change', { bubbles: true }))
+    })()`)
+    const custom = await filterLayout()
+    writeFileSync('/private/tmp/human-filter-expanded.png', (await queue.webContents.capturePage()).toPNG())
+    assert(custom.fits && custom.count === basic.count + 2 && custom.height > basic.height, JSON.stringify(custom))
+    console.log('THEME_FILTER_LAYOUT_PASS=' + JSON.stringify({basic,custom}))
+    assert(await queue.webContents.executeJavaScript("document.querySelector('.queue .history .delete:last-child').disabled"))
+    await queue.webContents.executeJavaScript("document.querySelector('.queue .filters button').click()")
     await sleep(300)
     await queue.webContents.executeJavaScript("document.querySelector('.queue .history .delete').click()")
     await sleep(200)
+    assert.equal(await queue.webContents.executeJavaScript("document.querySelector('.filters select[aria-label=完成日期]')?.value"), 'custom')
     assert.deepEqual(historyAction, {state:'all',query:''})
     console.log('THEME_QUEUE_HISTORY_PASS=true')
     await queue.webContents.executeJavaScript("location.hash = '/hello'")
