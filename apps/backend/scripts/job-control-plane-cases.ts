@@ -321,10 +321,16 @@ export async function verifyJobControlPlane(
     await pollJob(f, runningLegacy.data.jobId, state => state === 'cancelled');
     const history = (op: string, value: unknown, headers: Record<string,string> = authHeaders) =>
       httpJson(`${f.baseUrl}/runtime/jobs/history/${op}`, { method:'POST', headers, body: JSON.stringify(value) });
-    for (const op of ['list','preview','confirm']) {
+    for (const op of ['list','preview','confirm','usage','policy-preview','policy-save']) {
       assert.equal((await history(op,{},{})).status, 401);
       assert.equal((await history(op,{}, {...authHeaders,origin:'http://evil.example'})).status, 401);
     }
+    const usage = (await history('usage',{})).body.data;
+    assert.equal(usage.policy.enabled,false);
+    assert.ok(usage.databaseBytes > 0);
+    const draft = (await history('policy-preview',{...usage.policy, days:45})).body.data;
+    assert.equal(draft.count,0);
+    assert.equal((await history('policy-save',{token:draft.token})).body.data.policy.days,45);
     const filter = { state:'succeeded', query:'cp.fixed' };
     const list = (await history('list',{filter})).body.data;
     assert.ok(list.jobs.some((j:any) => j.jobId === planAId));

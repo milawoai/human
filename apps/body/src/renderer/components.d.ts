@@ -26,6 +26,7 @@ declare module 'vue' {
     InputNumber: typeof import('primevue/inputnumber')['default']
     InputText: typeof import('primevue/inputtext')['default']
     JobQueuePanel: typeof import('./src/components/job-queue/JobQueuePanel.vue')['default']
+    JobRetention: typeof import('./src/components/job-queue/JobRetention.vue')['default']
     LanguageSwitcher: typeof import('./src/components/LanguageSwitcher.vue')['default']
     ListInput: typeof import('./src/components/form/ListInput.vue')['default']
     ModelConfigPanel: typeof import('./src/components/ModelConfigPanel.vue')['default']

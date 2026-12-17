@@ -122,6 +122,31 @@ export async function snapshot(page?: unknown) {
   return page ? manager.ports.requestPlanJob('history/list', page) : manager.ports.requestPlanJob('queue', null)
 }
 
+export async function historyUsage() {
+  if (!manager || quitting || applying) throw Error('暂时无法连接托管后端')
+  return manager.ports.requestPlanJob('history/usage', {})
+}
+
+export async function setRetention(value: unknown) {
+  const host = manager
+  if (!host || quitting || applying) throw Error('暂时无法连接托管后端')
+  const preview = await host.ports.requestPlanJob('history/policy-preview', value)
+  if (!preview.success) return preview
+  const { policy, token, count } = preview.data
+  if (policy.enabled) {
+    const answer = await dialog.showMessageBox({
+      type: 'warning', buttons: ['取消', '启用自动清理'], defaultId: 0, cancelId: 0,
+      message: '启用后将自动永久删除历史记录，当前符合条件的有 ' + count + ' 条。',
+      detail: '每天清理结束满 ' + policy.days + ' 天或超出最近 ' + policy.limit + ' 条的记录。' +
+        (policy.keepFailures ? '保留失败记录。' : '失败记录也会删除。') +
+        '下次检查即可开始，之后不再逐次确认。报告、审批、步骤和专属执行库一并删除。工程和共享音频不受影响。'
+    })
+    if (answer.response !== 1) return { success: true, data: { cancelled: true } }
+  }
+  if (host !== manager || quitting || applying) throw Error('托管后端已变化，请刷新设置')
+  return host.ports.requestPlanJob('history/policy-save', { token })
+}
+
 export async function cleanHistory(filter: unknown) {
   const host = manager
   if (!host || quitting || applying) throw Error('暂时无法连接托管后端')

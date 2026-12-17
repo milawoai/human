@@ -6,6 +6,8 @@ import { JobQueueRepository } from '../persistence/job-queue.repository';
 import { PlanTools } from '../plan/plan-tools';
 import { Injectable, Logger, OnModuleInit, OnApplicationBootstrap, BeforeApplicationShutdown } from '@nestjs/common';
 import { DataSource } from 'typeorm';
+import { lstat, readdir } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { runtimeIdentity } from '../../../runtime/identity';
@@ -39,6 +41,7 @@ import type { AcpAgentRegistry } from '@/motor/agent-delegation/acp/acp-agent-re
 export class JobsHostService implements OnModuleInit, OnApplicationBootstrap, BeforeApplicationShutdown {
   private readonly logger = new Logger(JobsHostService.name);
   private readonly registry = new JobExecutorRegistry();
+  private retentionTimer?: NodeJS.Timeout;
   private history?: JobHistory;
   private durable?: JobExecutor<typeof DURABLE_JOB_KIND> & {
     isOpen?(jobId: string): boolean;
@@ -177,6 +180,13 @@ export class JobsHostService implements OnModuleInit, OnApplicationBootstrap, Be
       });
       this.accepting = true;
       this.scheduler!.start();
+      this.retentionTimer = setInterval(() => {
+        if (!this.accepting) return;
+        try {
+          if (this.history!.runDue().length) this.notifyHistory();
+        } catch { this.logger.warn('Job retention check failed; will retry'); }
+      }, 60_000);
+      this.retentionTimer.unref();
     } catch (error) {
       this.accepting = false;
       this.failure = error instanceof JobError ? error : new JobError('JOB_NOT_READY', 'Job host initialization failed');
@@ -225,13 +235,40 @@ export class JobsHostService implements OnModuleInit, OnApplicationBootstrap, Be
       resources: this.pool.snapshot(), limits: this.queueLimits() };
   }
 
+  async historyUsage() {
+    this.ready();
+    const root = process.env.TTS_CACHE_DIR ?? join(homedir(), '.ai_secretary', 'tts_cache');
+    let cacheBytes: number | undefined;
+    try {
+      if ((await lstat(root)).isDirectory()) {
+        let total = 0;
+        for (const plugin of await readdir(root, {withFileTypes:true})) {
+          if (!plugin.isDirectory()) continue;
+          const folder = join(root,plugin.name);
+          for (const file of await readdir(folder, {withFileTypes:true})) {
+            if (file.isFile() && file.name.endsWith('.wav')) total += (await lstat(join(folder,file.name))).size;
+          }
+        }
+        cacheBytes = total;
+      }
+    } catch { /* Cache metrics are optional; missing or changing files never block settings. */ }
+    this.ready();
+    return { ...this.history!.usage(), cacheBytes };
+  }
+  previewRetention(input: unknown) { this.ready(); return this.history!.previewPolicy(input); }
+  saveRetention(input: unknown) { this.ready(); return this.history!.savePolicy(input); }
+
   previewHistory(input: unknown) { this.ready(); return this.history!.preview(input); }
   confirmHistory(input: unknown) {
     this.ready();
     const result = this.history!.confirm(input);
+    this.notifyHistory();
+    return result;
+  }
+
+  private notifyHistory() {
     try { this.events.queueChanged?.({ reason: 'history_deleted', timestamp: Date.now() }); }
     catch { this.logger.warn('Job history notification failed'); }
-    return result;
   }
 
   clearFence(jobId: string): { jobId: string; clearedResourceKeys: string[] } {
@@ -396,6 +433,7 @@ export class JobsHostService implements OnModuleInit, OnApplicationBootstrap, Be
 
   beforeApplicationShutdown(): Promise<void> { return this.closing ??= this.shutdown(); }
   private async shutdown(): Promise<void> {
+    clearInterval(this.retentionTimer);
     this.accepting = false;
     if (!this.owns) return;
     await Promise.all([this.plans!.shutdown(), this.dispatcher!.shutdown(3000)]);
