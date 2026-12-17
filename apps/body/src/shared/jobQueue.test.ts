@@ -27,6 +27,12 @@ test('only resource queues use reported ordering, never infer from capacity', ()
   assert.equal(waitReason({...job, waiting:{...waiting, kind:'global_capacity'}}, [resource]), '等待空闲执行名额')
   assert.match(resourceStatus({...resource, fenced:true, drainingCount:1}), /隔离/)
   assert.match(resourceStatus({...resource, drainingCount:1}), /停止/)
+  const fencedJob: Job = {
+    ...job, state: 'unknown',
+    fence: { fenceId: 'f1', resourceKeys: ['agent:claude', 'instance:qwen3-mlx'], fencedAt: 10, reason: 'host exited', pid: 1234 }
+  }
+  assert.match(waitReason(fencedJob, [resource]), /已隔离资源：agent:claude、instance:qwen3-mlx/)
+  assert.match(waitReason({ ...job, state: 'unknown' }, [resource]), /未能确认执行结果/)
 })
 
 // @ts-expect-error Node strip-types needs a .ts extension.

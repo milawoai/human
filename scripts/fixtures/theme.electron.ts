@@ -58,6 +58,12 @@ app.whenReady().then(async () => {
           if (failedOutput) return { success: true, data: { steps: [{ stepId: 'report', error: { message: '工具执行失败' } }] } }
           return {success:true, data:{steps:[{stepId:'report', outputs:{report:'已保存的第一步'}}]}}
         }
+        if (channel === 'sense-getAgentDelegationResult' && args[0] === 'legacy') {
+          return { success: true, data: { report: '架构分析结论', evidence: [{ path: 'apps/backend/src/main.ts', startLine: 10, endLine: 25 }] } }
+        }
+        if (channel === 'jobQueue-clearFence' && args[0] === 'fenced') {
+          return { success: true, data: { jobId: 'fenced', clearedResourceKeys: ['agent:claude'] } }
+        }
         if (channel === 'jobQueue-snapshot') return { success: true, data: {
           limits: { runningCount: 1, running: 4, managedCount: 2, managed: 50 },
           resources: [{ key: 'instance:qwen3-mlx', holders: [{ class: 'interactive' }], activeCount: 1, capacity: 1, drainingCount: 0 }],
@@ -66,7 +72,9 @@ app.whenReady().then(async () => {
               createdAt: Date.now(), currentStepId: 'speech', capabilities: { canWithdraw: !settled },
               waiting: settled ? undefined : { kind: 'resource_busy', since: Date.now(), resourceKey: 'instance:qwen3-mlx', aheadCount: 1 },
               steps: [{ stepId: 'report', toolName: '生成报告', state: 'succeeded' }, { stepId: 'speech', toolName: '合成语音', state: settled ? 'skipped' : 'pending' }] },
-            { jobId: 'legacy', kind: 'agent-delegation', agentId: 'Claude Code', state: 'running', createdAt: Date.now(), capabilities: { canCancel: true } }
+            { jobId: 'legacy', kind: 'agent-delegation', agentId: 'Claude Code', state: settled ? 'succeeded' : 'running', createdAt: Date.now(), capabilities: { canCancel: !settled } },
+            ...(settled ? [{ jobId: 'fenced', kind: 'agent-delegation', agentId: 'Claude Code', state: 'unknown', createdAt: Date.now(),
+              fence: { fenceId: 'f1', resourceKeys: ['agent:claude'], fencedAt: Date.now(), reason: 'previous host exited', pid: 43210 } }] : [])
           ]
         } }
         // Business operations are disabled; this fixture checks visual state only.
@@ -150,6 +158,15 @@ app.whenReady().then(async () => {
     await queue.webContents.executeJavaScript("document.querySelector('.queue footer button').click()")
     await visible('.queue .output', '工具执行失败')
     assert.doesNotMatch(await queue.webContents.executeJavaScript("document.querySelector('.queue .output').innerText"), /没有可展示/)
+    await queue.webContents.executeJavaScript("Array.from(document.querySelectorAll('.queue .row')).find(b => b.innerText.includes('结果未知')).click()")
+    await visible('.queue footer', '解除资源隔离')
+    assert.match(await queue.webContents.executeJavaScript("document.querySelector('.queue aside').textContent"), /PID 43210/)
+    await queue.webContents.executeJavaScript("Array.from(document.querySelectorAll('.queue .row')).find(b => b.innerText.includes('已完成')).click()")
+    await visible('.queue footer', '查看结果')
+    await queue.webContents.executeJavaScript("document.querySelector('.queue footer button').click()")
+    await visible('.queue .output', '架构分析结论')
+    await visible('.queue .output', '参考证据 · 1 处')
+    assert.match(await queue.webContents.executeJavaScript("document.querySelector('.queue .output').textContent"), /apps\/backend\/src\/main\.ts:10-25/)
     const errors: string[] = []
     queue.webContents.on('console-message', (_event, _level, message) => errors.push(message))
     await queue.webContents.executeJavaScript("location.hash = '/hello'")

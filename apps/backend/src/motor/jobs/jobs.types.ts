@@ -93,6 +93,15 @@ export interface JobSnapshot {
   title?: string;
 }
 
+export interface JobFenceInfo {
+  fenceId: string;
+  resourceKeys: string[];
+  fencedAt: number;
+  reason: string;
+  pid?: number;
+  processGroupId?: number;
+}
+
 export interface JobQueueItem {
   jobId: string;
   kind: StoredJobKind;
@@ -114,6 +123,7 @@ export interface JobQueueItem {
   error?: JobFailure;
   reason?: string;
   progress?: JobProgress;
+  fence?: JobFenceInfo;
 }
 
 export interface JobQueueSnapshot {
@@ -128,7 +138,7 @@ export interface JobQueueSnapshot {
   };
 }
 
-export type NeuralJobQueueItem = Omit<JobQueueItem, 'error' | 'reason' | 'progress'>;
+export type NeuralJobQueueItem = Omit<JobQueueItem, 'error' | 'reason' | 'progress' | 'fence'>;
 
 export interface NeuralJobQueueSnapshot {
   jobs: NeuralJobQueueItem[];

@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { io } from 'socket.io-client';
+import { DataSource } from 'typeorm';
 import { JobsHostService } from '../src/motor/jobs/core/jobs-host.service';
+import { jobDatabase } from '../src/motor/jobs/persistence/job-database';
 import { JobHandler } from '../src/motor/jobs/neural/job-handler';
 import { MotorResourcePool } from '../src/motor/resources/resource-pool.service';
 import { NeuralHttpService } from '../src/neural/neural-http/neural-http.service';
@@ -42,6 +44,7 @@ function assertNeuralWhitelistedQueue(queue: any) {
     assert.equal('error' in item, false, 'Neural queue item must omit internal error');
     assert.equal('reason' in item, false, 'Neural queue item must omit internal reason');
     assert.equal('progress' in item, false, 'Neural queue item must omit internal progress');
+    assert.equal('fence' in item, false, 'Neural queue item must omit fence');
   }
   for (const res of queue.resources) {
     assert.equal('holders' in res, false, 'Neural queue resources must omit holders');
@@ -497,6 +500,7 @@ export async function verifyPlanTimeoutAndResourceQueue() {
       const slowNeural = neuralQueueAfter.jobs.find((j: any) => j.jobId === slow);
       assert.equal(slowQueue.timeoutRequestedAt, slowStatus.timeoutRequestedAt);
       assert.equal(slowQueue.capabilities.canWithdraw, false);
+      assert.equal('fence' in slowQueue, false, 'in-process draining job must not expose manual restart fence clear');
       assert.ok(slowQueue.error && slowQueue.reason, 'HTTP owner queue retains error/reason diagnostics');
       assert.ok(slowNeural && !('error' in slowNeural) && !('reason' in slowNeural), 'Neural queue omits error/reason diagnostics');
       assert.ok(queueAfter.resources.some((r: any) => r.key === 'engine:timeout-cp' && r.drainingCount === 1 && r.holders.length === 1));
@@ -505,6 +509,14 @@ export async function verifyPlanTimeoutAndResourceQueue() {
       assert.ok(!events.some(e => e.topic === 'motor.job.settled' && e.payload.jobId === slow));
       assert.ok(events.some(e => e.topic === 'motor.job.queue.changed' && e.payload.key === 'engine:timeout-cp' && e.payload.reason === 'draining'));
 
+      // Cannot manually clear fence while the in-process call is still draining
+      const clearWhileDraining = await httpJson(`${f.baseUrl}/runtime/jobs/${slow}/clear-fence`, {
+        method: 'POST', headers: authHeaders,
+      });
+      assert.equal(clearWhileDraining.status, 200);
+      assert.equal(clearWhileDraining.body.success, false);
+      assert.equal(clearWhileDraining.body.code, 'JOB_INVALID_TRANSITION');
+
       releases.get(slow)!();
       await waitUntil(() => events.some(e => e.topic === 'motor.job.queue.changed'
         && e.payload.key === 'engine:timeout-cp' && e.payload.reason === 'drained'));
@@ -512,6 +524,80 @@ export async function verifyPlanTimeoutAndResourceQueue() {
         const res = (await httpJson(`${f.baseUrl}/runtime/jobs/queue`, { headers: authHeaders })).body.data;
         return !res.resources.some((r: any) => r.key === 'engine:timeout-cp');
       });
+
+      // 4. Restart-installed fence: visible even with recent=0, omitted from Neural, owner-only clear-fence wakes waiters
+      const db = jobDatabase(f.app.get(DataSource));
+      const fencedAt = Date.now();
+      const fenceId = 'restart-fence-cp';
+      db.prepare('UPDATE motor_jobs SET execution_fenced=1, fence_json=? WHERE job_id=?').run(
+        JSON.stringify({
+          fenceId,
+          resourceKeys: ['engine:timeout-cp'],
+          executionIdentity: { pid: 43210, processGroupId: 43210, resourceKeys: ['engine:timeout-cp'] },
+          reason: 'previous host exited; execution outcome could not be confirmed',
+          fencedAt,
+        }),
+        slow,
+      );
+      pool.installFence(fenceId, 'engine:timeout-cp', 'Unconfirmed previous execution');
+
+      const blockedByFence = (await httpJson(`${f.baseUrl}/runtime/plan-jobs`, {
+        method: 'POST', headers: authHeaders,
+        body: JSON.stringify({
+          schemaVersion: 1, idempotencyKey: 'blocked-by-fence',
+          steps: [{ id: 'slow', toolId: 'cp.res.slow', version: '1', inputs: { label: { literal: 'after-clear' } } }],
+        }),
+      })).body.data.jobId as string;
+
+      await waitUntil(async () => {
+        const q = (await httpJson(`${f.baseUrl}/runtime/jobs/queue?recent=0`, { headers: authHeaders })).body.data;
+        const waitingJob = q.jobs.find((j: any) => j.jobId === blockedByFence);
+        return waitingJob?.waiting?.kind === 'resource_busy' && waitingJob?.waiting?.blockerSummary === 'fenced';
+      });
+
+      const ownerQueueFenced = (await httpJson(`${f.baseUrl}/runtime/jobs/queue?recent=0`, { headers: authHeaders })).body.data;
+      const fencedItem = ownerQueueFenced.jobs.find((j: any) => j.jobId === slow);
+      assert.ok(fencedItem, 'fenced unknown job must remain visible even when recent=0');
+      assert.deepEqual(fencedItem.fence, {
+        fenceId,
+        resourceKeys: ['engine:timeout-cp'],
+        fencedAt,
+        reason: 'previous host exited; execution outcome could not be confirmed',
+        pid: 43210,
+        processGroupId: 43210,
+      });
+
+      const neuralQueueFenced = (await neuralHttp.trigger({ kind: 'query', topic: 'motor.job.queue.get', payload: { recent: 0 } })).data;
+      assertNeuralWhitelistedQueue(neuralQueueFenced);
+
+      assert.equal((await httpJson(`${f.baseUrl}/runtime/jobs/${slow}/clear-fence`, { method: 'POST' })).status, 401);
+      assert.equal((await httpJson(`${f.baseUrl}/runtime/jobs/${slow}/clear-fence`, {
+        method: 'POST', headers: { ...authHeaders, origin: 'http://evil.example' },
+      })).status, 401);
+
+      const cleared = await httpJson(`${f.baseUrl}/runtime/jobs/${slow}/clear-fence`, {
+        method: 'POST', headers: authHeaders,
+      });
+      assert.equal(cleared.status, 200);
+      assert.equal(cleared.body.success, true);
+      assert.deepEqual(cleared.body.data, { jobId: slow, clearedResourceKeys: ['engine:timeout-cp'] });
+
+      await waitUntil(() => events.some(e => e.topic === 'motor.job.queue.changed'
+        && e.payload.key === 'engine:timeout-cp' && e.payload.reason === 'fence_cleared'));
+      await waitUntil(() => releases.has(blockedByFence));
+      releases.get(blockedByFence)!();
+      await waitUntil(() => events.some(e => e.topic === 'motor.job.settled'
+        && e.payload.jobId === blockedByFence && e.payload.state === 'succeeded'));
+
+      const clearAgain = await httpJson(`${f.baseUrl}/runtime/jobs/${slow}/clear-fence`, {
+        method: 'POST', headers: authHeaders,
+      });
+      assert.equal(clearAgain.status, 200);
+      assert.equal(clearAgain.body.success, false);
+      assert.equal(clearAgain.body.code, 'JOB_INVALID_TRANSITION');
+
+      const ownerQueueCleared = (await httpJson(`${f.baseUrl}/runtime/jobs/queue?recent=0`, { headers: authHeaders })).body.data;
+      assert.equal(ownerQueueCleared.jobs.some((j: any) => j.jobId === slow), false);
     } finally {
       for (const finish of releases.values()) finish();
       unregister();

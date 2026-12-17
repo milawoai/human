@@ -11,6 +11,7 @@ export class LegacyUnitAdapter {
     const { scopeKey, jobId, seq } = item;
     const spec = this.repository.executionSpec(scopeKey, jobId);
     this.validate(item, spec);
+    // agent-delegation currently enforces mode='read-only'; append 'workspace:' + spec.workspaceId if write mode is ever enabled.
     const key = 'agentId' in spec ? 'agent:' + spec.agentId : 'workspace:' + spec.workspaceId;
     return {
       resources: [{ key }],

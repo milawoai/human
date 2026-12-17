@@ -207,6 +207,30 @@ export class JobsHostService implements OnModuleInit, OnApplicationBootstrap, Be
   planStatus(jobId: string) { this.ready(); return this.plans!.status(this.scopeKey, jobId); }
   planResult(jobId: string) { this.ready(); return this.plans!.result(this.scopeKey, jobId); }
 
+  clearFence(jobId: string): { jobId: string; clearedResourceKeys: string[] } {
+    this.ready();
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(jobId)) {
+      throw new JobError('JOB_INVALID_INPUT', 'Invalid jobId');
+    }
+    const record = this.queueRepo!.readFence(this.scopeKey, jobId);
+    if (!record) throw new JobError('JOB_NOT_FOUND', 'Job is not in this scope');
+    if (record.executionFenced !== 1 || !record.fence) {
+      throw new JobError('JOB_INVALID_TRANSITION', 'Job has no active resource fence');
+    }
+    if (record.state !== 'unknown') {
+      throw new JobError('JOB_INVALID_TRANSITION', 'Only unknown jobs can clear a resource fence');
+    }
+    if (!this.pool.hasFence(record.fence.fenceId)) {
+      throw new JobError('JOB_INVALID_TRANSITION', 'Resource is still draining in the current host');
+    }
+    this.queueRepo!.clearFenceByHost(runtimeIdentity.instanceId, this.scopeKey, jobId, record.fence.fenceId);
+    this.pool.clearFence(record.fence.fenceId);
+    this.logger.warn(`Cleared resource fence for job ${jobId}: ${record.fence.resourceKeys.join(', ')}`);
+    try { this.events.changed(this.eventSnapshot(this.scopeKey, jobId)); } catch { this.logger.warn('Fence clear notification failed'); }
+    this.scheduler!.schedule();
+    return { jobId, clearedResourceKeys: record.fence.resourceKeys };
+  }
+
   queue(recent = 50): JobQueueSnapshot {
     this.ready();
     if (!Number.isSafeInteger(recent) || recent < 0 || recent > 200) {
@@ -255,9 +279,13 @@ export class JobsHostService implements OnModuleInit, OnApplicationBootstrap, Be
     const planIds = rows.filter(row => row.kind === 'execution-plan').map(row => row.jobId);
     const planStatuses = planIds.length ? this.plans!.statuses(this.scopeKey, planIds) : new Map();
     return rows.map(row => {
+      const activeFence = row.fence && this.pool.hasFence(row.fence.fenceId) ? row.fence : undefined;
       if (row.kind === 'execution-plan') {
         const plan = planStatuses.get(row.jobId);
-        if (!plan) return row;
+        if (!plan) {
+          const { fence: _dropped, ...rest } = row;
+          return activeFence ? { ...rest, fence: activeFence } : rest;
+        }
         return {
           jobId: plan.jobId,
           kind: plan.kind,
@@ -277,11 +305,14 @@ export class JobsHostService implements OnModuleInit, OnApplicationBootstrap, Be
           title: plan.title ?? row.title,
           ...(plan.error === undefined ? {} : { error: plan.error }),
           ...(plan.reason === null ? {} : { reason: plan.reason }),
+          ...(activeFence === undefined ? {} : { fence: activeFence }),
         };
       }
+      const { fence: _dropped, ...rest } = row;
       return {
-        ...row,
+        ...rest,
         capabilities: legacyJobCapabilities(row.kind, row.state),
+        ...(activeFence === undefined ? {} : { fence: activeFence }),
       };
     });
   }

@@ -16,7 +16,11 @@ const feedback = ref('')
 const busy = ref(false)
 const online = ref(false)
 const loading = ref(false)
-const result = ref<{ report?: string; steps?: { stepId: string; playbackUrl?: string; outputs?: Record<string,unknown>; error?: {message:string} }[] }>()
+const result = ref<{
+  report?: string
+  evidence?: { path: string; startLine?: number; endLine?: number }[]
+  steps?: { stepId: string; playbackUrl?: string; outputs?: Record<string,unknown>; error?: {message:string} }[]
+}>()
 const time = (t: number) => new Date(t).toLocaleString('zh-CN', {hour12:false})
 function select(id: string) {
   selected.value = id
@@ -73,22 +77,29 @@ onUnmounted(() => {
   window.removeEventListener('focus', schedule)
   stopRefresh?.()
 })
-async function act(action: 'cancel'|'continue'|'result') {
+async function act(action: 'cancel'|'continue'|'result'|'clear-fence') {
   const job = active.value
   if (!job || busy.value || error.value) return
   if (action === 'cancel') {
     const verb = job.capabilities?.canWithdraw ? '撤回' : '取消'
     if (!window.confirm('确认' + verb + '「' + title(job) + '」？')) return
   }
+  if (action === 'clear-fence') {
+    if (!job.fence) return
+    const target = job.fence.resourceKeys.join('、')
+    if (!window.confirm('请确认外部进程或模型调用已完全停止，再解除「' + target + '」的资源隔离。确认继续？')) return
+  }
   busy.value = true
   feedback.value = ''
   try {
-    const reply = action === 'continue'
-      ? await ipc.agent.continueDurableJob({jobId:job.jobId,seq:job.seq})
-      : job.kind === 'execution-plan'
-        ? await ipc.agent.requestPlanJob(action, job.jobId)
-        : action === 'result' ? await ipc.sense.getAgentDelegationResult(job.jobId)
-          : await ipc.sense.cancelAgentDelegationJob(job.jobId)
+    const reply = action === 'clear-fence'
+      ? await ipc.jobQueue.clearFence(job.jobId)
+      : action === 'continue'
+        ? await ipc.agent.continueDurableJob({jobId:job.jobId,seq:job.seq})
+        : job.kind === 'execution-plan'
+          ? await ipc.agent.requestPlanJob(action, job.jobId)
+          : action === 'result' ? await ipc.sense.getAgentDelegationResult(job.jobId)
+            : await ipc.sense.cancelAgentDelegationJob(job.jobId)
     if (selected.value !== job.jobId) return
     if (!reply.success) throw Error(reply.msg || '操作未完成')
     if (action === 'result') result.value = reply.data
@@ -149,9 +160,12 @@ async function act(action: 'cancel'|'continue'|'result') {
           <details><summary>任务信息</summary>
             <p>提交于 {{ time(active.createdAt) }}</p>
             <p v-if="active.timeoutRequestedAt">超时于 {{ time(active.timeoutRequestedAt) }}</p>
+            <p v-if="active.fence">隔离资源：{{ active.fence.resourceKeys.join('、') }}</p>
+            <p v-if="active.fence">隔离于 {{ time(active.fence.fencedAt) }}<template v-if="active.fence.pid"> · PID {{ active.fence.pid }}</template></p>
             <small>{{ active.jobId }}</small>
           </details>
           <footer>
+            <button v-if="active.fence" :disabled="busy || !!error" @click="act('clear-fence')">解除资源隔离</button>
             <button v-if="active.capabilities?.canContinue" :disabled="busy || !!error" @click="act('continue')">继续</button>
             <button v-if="active.capabilities?.canWithdraw || active.capabilities?.canCancel" :disabled="busy || !!error" @click="act('cancel')">
               {{ active.capabilities.canWithdraw ? '撤回' : '取消' }}任务
@@ -162,12 +176,20 @@ async function act(action: 'cancel'|'continue'|'result') {
           <section v-if="result" class="output">
             <h3>执行结果</h3>
             <p v-if="result.report">{{ result.report }}</p>
+            <details v-if="result.evidence?.length">
+              <summary>参考证据 · {{ result.evidence.length }} 处</summary>
+              <ul>
+                <li v-for="(item, idx) in result.evidence" :key="item.path + ':' + idx">
+                  {{ item.path }}<template v-if="item.startLine">:{{ item.startLine }}<template v-if="item.endLine && item.endLine !== item.startLine">-{{ item.endLine }}</template></template>
+                </li>
+              </ul>
+            </details>
             <template v-for="step in result.steps" :key="step.stepId">
               <p v-if="step.error">{{ step.error.message }}</p>
               <audio v-if="step.playbackUrl" controls :src="step.playbackUrl" @error="feedback='音频已过期或无法播放'" />
               <p v-else-if="step.outputs">{{ Object.values(step.outputs).join(' · ') }}</p>
             </template>
-            <p v-if="!result.report && !result.steps?.some(s => s.outputs || s.error || s.playbackUrl)">没有可展示的输出。</p>
+            <p v-if="!result.report && !result.evidence?.length && !result.steps?.some(s => s.outputs || s.error || s.playbackUrl)">没有可展示的输出。</p>
           </section>
         </aside>
       </div>

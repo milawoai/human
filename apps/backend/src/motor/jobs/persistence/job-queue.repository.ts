@@ -1,7 +1,7 @@
 import type { ResourceBusyInfo } from '../../resources/resource.types';
 import type { Database } from 'better-sqlite3';
 import { JobError } from '../jobs.errors';
-import type { JobFailure, JobProgress, JobState, StoredJobKind, UnitCapabilities, WaitingSnapshot } from '../jobs.types';
+import type { JobFailure, JobFenceInfo, JobProgress, JobState, StoredJobKind, UnitCapabilities, WaitingSnapshot } from '../jobs.types';
 import { insertJobResult } from './job-result';
 import { assertJobOwner } from './job-owner-row';
 import { jobTransaction } from './job-database';
@@ -36,6 +36,35 @@ interface QueueRow {
   source: 'conversation' | 'test' | null; currentStepId: string | null;
   waiting: string | null; capabilities: string | null;
   reason: string | null; error: string | null; progress: string | null;
+  executionFenced: number; fenceJson: string | null;
+}
+
+function parseFenceInfo(raw: string | null): JobFenceInfo | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = JSON.parse(raw) as Partial<ExecutionFence>;
+    if (!parsed?.fenceId || !Array.isArray(parsed.resourceKeys) || !parsed.resourceKeys.length
+      || !parsed.resourceKeys.every(key => typeof key === 'string' && key.trim())) {
+      return undefined;
+    }
+    const identity = parsed.executionIdentity && typeof parsed.executionIdentity === 'object'
+      ? (parsed.executionIdentity as { pid?: unknown; processGroupId?: unknown })
+      : undefined;
+    const pid = typeof identity?.pid === 'number' && Number.isSafeInteger(identity.pid) && identity.pid > 0
+      ? identity.pid : undefined;
+    const processGroupId = typeof identity?.processGroupId === 'number' && Number.isSafeInteger(identity.processGroupId) && identity.processGroupId > 0
+      ? identity.processGroupId : undefined;
+    return {
+      fenceId: String(parsed.fenceId),
+      resourceKeys: [...parsed.resourceKeys],
+      fencedAt: typeof parsed.fencedAt === 'number' && Number.isSafeInteger(parsed.fencedAt) ? parsed.fencedAt : 0,
+      reason: typeof parsed.reason === 'string' ? parsed.reason : 'Execution outcome could not be confirmed',
+      ...(pid === undefined ? {} : { pid }),
+      ...(processGroupId === undefined ? {} : { processGroupId }),
+    };
+  } catch {
+    return undefined;
+  }
 }
 
 // Pending alone is insufficient: a predecessor may still be running.
@@ -113,9 +142,10 @@ export class JobQueueRepository {
       j.timeout_requested_at timeoutRequestedAt,
       j.waiting_json waiting,j.capabilities_json capabilities,
       j.reason,j.error_json error,j.progress_json progress,
+      j.execution_fenced executionFenced,j.fence_json fenceJson,
       (SELECT json_extract(p.source_json,'$.kind') FROM motor_job_plans p WHERE p.job_id=j.job_id) source,
       CASE WHEN j.state IN ${managedStates} THEN (${currentStep}) END currentStepId
-      FROM motor_jobs j WHERE j.scope_key=? AND (j.finished_at IS NULL OR j.job_id IN
+      FROM motor_jobs j WHERE j.scope_key=? AND (j.finished_at IS NULL OR j.execution_fenced=1 OR j.job_id IN
         (SELECT job_id FROM motor_jobs WHERE scope_key=? AND finished_at IS NOT NULL
          ORDER BY finished_at DESC,rowid DESC LIMIT ?))
       ORDER BY j.finished_at IS NOT NULL,j.finished_at DESC,j.enqueued_at,j.created_at,j.rowid`)
@@ -123,6 +153,7 @@ export class JobQueueRepository {
     return rows.map(row => {
       const waiting = parseWaitingSnapshot(row.waiting);
       const capabilities = row.capabilities ? (JSON.parse(row.capabilities) as UnitCapabilities) : undefined;
+      const fence = row.executionFenced === 1 ? parseFenceInfo(row.fenceJson) : undefined;
       return {
         jobId: row.jobId,
         kind: row.kind,
@@ -143,6 +174,7 @@ export class JobQueueRepository {
         ...(row.reason === null ? {} : { reason: row.reason }),
         ...(row.error === null ? {} : { error: JSON.parse(row.error) as JobFailure }),
         ...(row.progress === null ? {} : { progress: JSON.parse(row.progress) as JobProgress }),
+        ...(fence === undefined ? {} : { fence }),
       };
     });
   }
@@ -178,12 +210,33 @@ export class JobQueueRepository {
     });
   }
 
+  readFence(scopeKey: string, jobId: string): { state: JobState; executionFenced: number; fence?: JobFenceInfo } | undefined {
+    const row = this.db.prepare('SELECT state, execution_fenced executionFenced, fence_json fenceJson FROM motor_jobs WHERE scope_key=? AND job_id=?')
+      .get(scopeKey, jobId) as { state: JobState; executionFenced: number; fenceJson: string | null } | undefined;
+    if (!row) return undefined;
+    return {
+      state: row.state,
+      executionFenced: row.executionFenced,
+      fence: row.executionFenced === 1 ? parseFenceInfo(row.fenceJson) : undefined,
+    };
+  }
+
   clearFence(owner: string, jobId: string, fenceId: string): boolean {
     return jobTransaction(this.db, () => {
       assertJobOwner(this.db, owner);
       return this.db.prepare(`UPDATE motor_jobs SET execution_fenced=0,fence_json=NULL
         WHERE job_id=? AND execution_fenced=1 AND json_extract(fence_json,'$.fenceId')=?`)
         .run(jobId, fenceId).changes === 1;
+    });
+  }
+
+  clearFenceByHost(owner: string, scopeKey: string, jobId: string, fenceId: string): void {
+    jobTransaction(this.db, () => {
+      assertJobOwner(this.db, owner);
+      const updated = this.db.prepare(`UPDATE motor_jobs SET execution_fenced=0,fence_json=NULL,seq=seq+1
+        WHERE scope_key=? AND job_id=? AND state='unknown' AND execution_fenced=1 AND json_extract(fence_json,'$.fenceId')=?`)
+        .run(scopeKey, jobId, fenceId);
+      if (updated.changes !== 1) throw new JobError('JOB_STALE_VERSION', 'Resource fence state changed');
     });
   }
 }

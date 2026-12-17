@@ -316,6 +316,10 @@ export class MotorResourcePool {
     this.wake(lease.key);
   }
 
+  hasFence(fenceId: string): boolean {
+    return this.fences.has(fenceId);
+  }
+
   installFence(fenceId: string, key: string, label: string): void {
     const group = this.fences.get(fenceId) ?? new Map<string, ResourceLease>();
     if (group.has(key)) return;

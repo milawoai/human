@@ -19,7 +19,8 @@ export const defineHandlers = {
   },
   jobQueue: {
     openQueue: { desc: '打开后台任务' },
-    snapshot: { servicesName: 'backend-lifecycle', desc: '获取任务队列和资源状态' }
+    snapshot: { servicesName: 'backend-lifecycle', desc: '获取任务队列和资源状态' },
+    clearFence: { servicesName: 'backend-lifecycle', desc: '核实后解除任务资源隔离' }
   },
   jobWorkspaces: {
     getSettings: { servicesName: 'job-workspaces', desc: '读取 Job 授权目录与默认目录' },

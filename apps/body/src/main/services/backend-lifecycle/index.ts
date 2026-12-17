@@ -122,6 +122,11 @@ export async function snapshot() {
   return manager.ports.requestPlanJob('queue', null)
 }
 
+export async function clearFence(jobId: unknown) {
+  if (!manager || quitting || applying) throw Error('暂时无法连接托管后端')
+  return manager.ports.requestPlanJob('clear-fence', jobId)
+}
+
 export async function requestPlanJob(action: 'tools' | 'submit' | 'status' | 'result' | 'cancel', value: unknown) {
   if (!manager || quitting || applying) throw Error('暂时无法连接托管后端')
   if (!['tools', 'submit', 'status', 'result', 'cancel'].includes(action)) throw Error('通用 Job 操作无效')

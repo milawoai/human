@@ -17,6 +17,7 @@ export interface Job {
   error?: { message: string }
   progress?: { message: string }
   reason?: string
+  fence?: { fenceId: string; resourceKeys: string[]; fencedAt: number; reason: string; pid?: number; processGroupId?: number }
 }
 export interface Resource {
   key: string
@@ -74,6 +75,9 @@ export function waitReason(job: Job, resources: Resource[]) {
     return (w.resourceKey || '共享资源') + ' · ' + (r ? resourceStatus(r) : '等待资源释放') + ahead
   }
   if (group(job) === 1) return '等待调度'
+  if (job.state === 'unknown' && job.fence) {
+    return '上次执行未确认停止，已隔离资源：' + job.fence.resourceKeys.join('、') + '。请先核实外部调用已结束。'
+  }
   if (job.state === 'unknown') return '未能确认执行结果，请核对后再提交。'
   return job.error?.message || job.reason || job.progress?.message || label(job.state)
 }
