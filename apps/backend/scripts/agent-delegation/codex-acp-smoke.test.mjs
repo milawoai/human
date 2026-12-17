@@ -12,7 +12,7 @@ test('Codex probe invokes npm with the active Node binary, not a HOME-dependent 
   const profile = profileFor('codex', '/tmp/codex-acp-test');
   assert.equal(profile.executable, process.execPath);
   assert.match(profile.args[0], /npm[/\\]bin[/\\]npx-cli\.js$/);
-  assert.equal(profile.args[2], '@agentclientprotocol/codex-acp@2.12.1');
+  assert.equal(profile.args[2], '@agentclientprotocol/codex-acp');
   assert.equal(profile.env.PATH.split(path.delimiter)[0], path.dirname(process.execPath));
   assert.equal(profile.env.NPM_CONFIG_CACHE, path.join(os.homedir(), '.npm'));
 });

@@ -10,12 +10,12 @@ import { profileFor, resolveExecutableOnPath } from './acp-local-smoke.mjs';
 const script = fileURLToPath(new URL('./claude-acp-smoke.mjs', import.meta.url));
 const launcher = fileURLToPath(new URL('./claude-acp-launcher.mjs', import.meta.url));
 
-test('Claude probe invokes the pinned official ACP adapter with the active Node runtime', () => {
+test('Claude probe invokes the official ACP adapter with the active Node runtime', () => {
   const profile = profileFor('claude', '/tmp/claude-acp-test');
 
   assert.equal(profile.executable, process.execPath);
   assert.match(profile.args[0], /npm[/\\]bin[/\\]npx-cli\.js$/);
-  assert.equal(profile.args[2], '--package=@agentclientprotocol/claude-agent-acp@0.113.0');
+  assert.equal(profile.args[2], '--package=@agentclientprotocol/claude-agent-acp');
   assert.equal(profile.args[4], process.execPath);
   assert.match(profile.args[5], /claude-acp-launcher\.mjs$/);
   assert.equal(profile.env.CLAUDE_CONFIG_DIR, '/tmp/claude-acp-test/claude-config');
@@ -55,14 +55,14 @@ test('Claude probe resolves only executable files from the supplied PATH', async
   }
 });
 
-test('Claude launcher resolves the pinned adapter directly without a node_modules/.bin shim', async () => {
+test('Claude launcher resolves the adapter directly without a node_modules/.bin shim', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'claude-acp-cache-'));
   const packageRoot = path.join(root, '_npx', 'fixture', 'node_modules', '@agentclientprotocol', 'claude-agent-acp');
   const entry = path.join(packageRoot, 'dist', 'index.js');
   await fs.mkdir(path.dirname(entry), { recursive: true });
   await fs.writeFile(path.join(packageRoot, 'package.json'), JSON.stringify({
     name: '@agentclientprotocol/claude-agent-acp',
-    version: '0.113.0',
+    version: '1.5.0',
   }));
   await fs.writeFile(entry, 'process.stdin.pipe(process.stdout);\n');
 

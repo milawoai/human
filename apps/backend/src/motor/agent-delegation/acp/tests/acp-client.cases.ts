@@ -104,6 +104,13 @@ export async function verifyAgentDelegationExecutor(): Promise<void> {
   assert.equal(outcome.outcome, 'succeeded');
   assert.equal(outcome.report, 'ACP probe passed.');
   assert.deepEqual(progress, ['Claude Code 准备中', 'Claude Code 正在处理任务']);
+  profiles.register({ ...fixtureProfile, id: 'codex', displayName: 'Codex',
+    env: { ...fixtureProfile.env, MOCK_MODE: 'read-only' } });
+  const codex = await executor.execute({ agentId: 'codex', mode: 'read-only', prompt: 'fixture prompt',
+    workspaceId: 'fixture', cwd: '.' }, { jobId: 'codex-job', signal: new AbortController().signal,
+    progress: async () => undefined });
+  assert.equal(codex.outcome, 'succeeded');
+  assert.equal(codex.report, 'ACP probe passed.');
   const denied = await executor.execute({ agentId: 'claude-code', mode: 'read-only', prompt: 'fixture prompt',
     workspaceId: 'missing', cwd: '.' }, { jobId: 'denied-job', signal: new AbortController().signal,
     progress: async () => undefined });

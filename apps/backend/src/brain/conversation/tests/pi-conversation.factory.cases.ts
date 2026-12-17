@@ -72,6 +72,7 @@ export async function runPiConversationFactoryCases(): Promise<void> {
     assert.deepStrictEqual(opened.session.getCallableToolNames(), ['human_agent_delegate']);
     const delegateTool = opened.session.getToolDefinition('human_agent_delegate');
     assert.ok(delegateTool, 'the explicitly injected Human delegate tool must be registered');
+    assert.match(opened.session.systemPrompt, /指定 Codex 时选择 codex/);
     assert.match(opened.session.systemPrompt, /指定 ZCode 时选择 zcode/);
     assert.match(opened.session.systemPrompt, /必须调用 human_agent_delegate/,
       'Pi must be instructed to honor explicit Agent delegation requests');
@@ -98,6 +99,15 @@ export async function runPiConversationFactoryCases(): Promise<void> {
     );
     assert.ok(JSON.stringify(zcodeResult).includes('job-visible-1'));
     assert.equal(delegated[1].agentId, 'zcode');
+    const codexResult = await delegateTool.execute(
+      'call-visible-codex',
+      { projectPath: '/Users/zhou/sample-project', task: '只读分析工程结构', agentId: 'codex' } as any,
+      undefined,
+      undefined,
+      {} as any,
+    );
+    assert.ok(JSON.stringify(codexResult).includes('job-visible-1'));
+    assert.equal(delegated[2].agentId, 'codex');
     await opened.session.prompt('你好');
     assert.ok(JSON.stringify(contexts[0]).includes('REQUEST_ONLY_MEMORY'));
     const requestTools = ai.getCurrentTools((contexts[0] as any).messages);

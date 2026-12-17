@@ -48,6 +48,10 @@ export class AcpClient {
       ...(this.profile.sessionMeta ? { _meta: this.profile.sessionMeta } : {}) });
     const sessionId = (response as { sessionId?: unknown } | undefined)?.sessionId;
     if (typeof sessionId !== 'string' || !sessionId) throw new Error('ACP Agent returned an invalid session ID');
+    if (this.profile.id === 'codex'
+      && (response as { modes?: { currentModeId?: string } }).modes?.currentModeId !== 'read-only') {
+      throw new Error('Codex ACP did not confirm read-only mode');
+    }
     this.activeSessionId = sessionId;
     return sessionId;
   }

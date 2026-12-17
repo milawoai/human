@@ -70,7 +70,7 @@ export function profileFor(profile, root, credentialConfigDir, claudeCodeExecuta
     const npxCli = path.resolve(path.dirname(process.execPath), '..', 'lib', 'node_modules', 'npm', 'bin', 'npx-cli.js');
     return {
       executable: process.execPath,
-      args: [npxCli, '--yes', '@agentclientprotocol/codex-acp@2.12.1'],
+      args: [npxCli, '--yes', '@agentclientprotocol/codex-acp'],
       env: {
         CODEX_HOME: credentialConfigDir ?? path.join(root, 'codex-home'),
         INITIAL_AGENT_MODE: 'read-only',
@@ -94,7 +94,7 @@ export function profileFor(profile, root, credentialConfigDir, claudeCodeExecuta
       args: [
         npxCli,
         '--yes',
-        '--package=@agentclientprotocol/claude-agent-acp@0.113.0',
+        '--package=@agentclientprotocol/claude-agent-acp',
         '--',
         process.execPath,
         claudeLauncher,
