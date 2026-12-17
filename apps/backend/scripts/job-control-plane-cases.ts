@@ -276,6 +276,9 @@ export async function verifyJobControlPlane(
     assert.equal(planCRunning.capabilities.canWithdraw, false);
 
     // Unregister the tool while planC is in-flight: canCancel must stay true from the live cancel handle
+    const named = await httpJson(f.baseUrl + '/runtime/jobs/history/list', {method:'POST',headers:authHeaders,
+      body:JSON.stringify({filter:{state:'succeeded',query:'控制面固定资源工具'}})});
+    assert.ok(named.body.data.jobs.some((j:any) => j.jobId === planAId));
     unregisterTools();
     const planCAfterUnload = (await httpJson(`${f.baseUrl}/runtime/plan-jobs/${planCId}`, { headers: authHeaders })).body.data;
     assert.equal(planCAfterUnload.capabilities.canCancel, true, 'in-flight canCancel must reflect actual cancel handle');
@@ -316,6 +319,26 @@ export async function verifyJobControlPlane(
     await f.trigger('motor.job.cancel', { jobId: queuedLegacy.data.jobId });
     await f.trigger('motor.job.cancel', { jobId: runningLegacy.data.jobId });
     await pollJob(f, runningLegacy.data.jobId, state => state === 'cancelled');
+    const history = (op: string, value: unknown, headers: Record<string,string> = authHeaders) =>
+      httpJson(`${f.baseUrl}/runtime/jobs/history/${op}`, { method:'POST', headers, body: JSON.stringify(value) });
+    for (const op of ['list','preview','confirm']) {
+      assert.equal((await history(op,{},{})).status, 401);
+      assert.equal((await history(op,{}, {...authHeaders,origin:'http://evil.example'})).status, 401);
+    }
+    const filter = { state:'succeeded', query:'cp.fixed' };
+    const list = (await history('list',{filter})).body.data;
+    assert.ok(list.jobs.some((j:any) => j.jobId === planAId));
+    assert.ok(list.history.deletable.includes(planAId));
+    const preview = (await history('preview',{jobId:planAId})).body.data;
+    assert.equal(preview.count,1);
+    const confirmed = (await history('confirm',{token:preview.token})).body.data;
+    assert.deepEqual(confirmed.ids,[planAId]);
+    assert.equal((await history('confirm',{token:preview.token})).body.code,'JOB_STALE_VERSION');
+    const replay = await httpJson(`${f.baseUrl}/runtime/plan-jobs`, {method:'POST', headers:authHeaders,
+      body: JSON.stringify({schemaVersion:1,idempotencyKey:'cp-plan-a',
+        steps:[{id:'hold',toolId:'cp.fixed',version:'1',inputs:{label:{literal:'A'}}}]})});
+    assert.equal(replay.body.code,'JOB_DELETED');
+    assert.equal((await history('list',{filter})).body.data.history.total,0);
   } finally {
     for (const finish of releases.values()) finish();
     unregisterTools();

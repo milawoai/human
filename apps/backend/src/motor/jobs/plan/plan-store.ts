@@ -1,3 +1,4 @@
+import { rejectDeletedKey } from '../persistence/job-history';
 import { JobQueueRepository, admissionLimit, eligibleJobPredicate, isManagedState, managedStates } from '../persistence/job-queue.repository';
 import { randomUUID } from 'node:crypto';
 import type { Database } from 'better-sqlite3';
@@ -63,6 +64,7 @@ export class PlanStore {
     const identity = { scopeKey, idempotencyKey: request.idempotencyKey, specHash: hash };
     return jobTransaction(this.db, () => {
       assertJobOwner(this.db, this.ownerInstanceId);
+      rejectDeletedKey(this.db, scopeKey, request.idempotencyKey);
       const existing = this.db.prepare(`SELECT j.job_id,j.spec_hash,p.hash_version FROM motor_jobs j
         LEFT JOIN motor_job_plans p ON j.job_id=p.job_id WHERE j.scope_key=? AND j.idempotency_key=?`)
         .get(scopeKey, request.idempotencyKey) as PlanAdmissionRow | undefined;

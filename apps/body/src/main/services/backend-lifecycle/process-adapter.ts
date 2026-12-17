@@ -94,23 +94,24 @@ export class ProcessBackendPorts implements BackendPorts {
       catch (error) { signal.throwIfAborted(); return false }
     }, { now: Date.now, sleep: (ms, abort) => sleep(ms, undefined, { signal: abort }) }, signal, 120000, 500)
   }
-  async requestPlanJob(action: 'tools' | 'submit' | 'status' | 'result' | 'cancel' | 'queue' | 'clear-fence', value: unknown) {
+  async requestPlanJob(action: 'tools' | 'submit' | 'status' | 'result' | 'cancel' | 'queue' | 'clear-fence' | 'history/list' | 'history/preview' | 'history/confirm', value: unknown) {
     const record = this.records.get('node')
     if (!record || !isRunning(record)) throw Error('通用 Job 需要本次桌面启动托管的后端')
-    if (action !== 'queue' && action !== 'tools' && action !== 'submit' && (typeof value !== 'string' || !/^[a-f0-9-]{36}$/.test(value))) {
+    const history = action === 'history/list' || action === 'history/preview' || action === 'history/confirm'
+    if (!history && action !== 'queue' && action !== 'tools' && action !== 'submit' && (typeof value !== 'string' || !/^[a-f0-9-]{36}$/.test(value))) {
       throw Error('任务编号无效')
     }
     const identity = await this.probeClient.identity('node', AbortSignal.timeout(1500))
     if (identity.instanceId !== record.instanceId) throw Error('后端实例已更换')
     const suffix = action === 'tools' ? '/tools' : action === 'submit' ? '' : '/' + value + (action === 'result' || action === 'cancel' ? '/' + action : '')
-    const path = action === 'queue' ? '/runtime/jobs/queue'
+    const path = history ? '/runtime/jobs/' + action : action === 'queue' ? '/runtime/jobs/queue'
       : action === 'clear-fence' ? '/runtime/jobs/' + value + '/clear-fence'
       : '/runtime/plan-jobs' + suffix
     const response = await fetch(`${this.probeClient.url('node')}${path}`, {
-      method: action === 'submit' || action === 'cancel' || action === 'clear-fence' ? 'POST' : 'GET',
+      method: history || action === 'submit' || action === 'cancel' || action === 'clear-fence' ? 'POST' : 'GET',
       headers: { 'x-human-owner-token': record.token, 'Content-Type': 'application/json' },
-      body: action === 'submit' ? JSON.stringify(value) : undefined,
-      redirect: 'error', signal: AbortSignal.timeout(5000)
+      body: history || action === 'submit' ? JSON.stringify(value) : undefined,
+      redirect: 'error', signal: AbortSignal.timeout(history ? 30000 : 5000)
     })
     if (!response.ok) throw Error(`无法访问通用 Job（HTTP ${response.status}）`)
     const body = await response.json()

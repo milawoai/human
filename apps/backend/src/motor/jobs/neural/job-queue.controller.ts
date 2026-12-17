@@ -1,4 +1,4 @@
-import { Controller, Get, HttpCode, Param, Post, Query, Req } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Param, Post, Query, Req } from '@nestjs/common';
 import type { Request } from 'express';
 import { RuntimeService } from '../../../runtime/runtime.service';
 import { authorizeOwnerRequest, respondJobOperation } from '../core/http-owner';
@@ -25,6 +25,27 @@ export class JobQueueController {
   queue(@Req() request: Request, @Query('recent') recent?: unknown) {
     authorizeOwnerRequest(request, this.runtime);
     return respondJobOperation(() => this.jobs.queue(parseRecentLimit(recent)));
+  }
+
+  @Post('history/list')
+  @HttpCode(200)
+  list(@Req() request: Request, @Body() body: unknown) {
+    authorizeOwnerRequest(request, this.runtime);
+    return respondJobOperation(() => this.jobs.listHistory(body));
+  }
+
+  @Post('history/preview')
+  @HttpCode(200)
+  preview(@Req() request: Request, @Body() body: unknown) {
+    authorizeOwnerRequest(request, this.runtime);
+    return respondJobOperation(() => this.jobs.previewHistory(body));
+  }
+
+  @Post('history/confirm')
+  @HttpCode(200)
+  confirm(@Req() request: Request, @Body() body: unknown) {
+    authorizeOwnerRequest(request, this.runtime);
+    return respondJobOperation(() => this.jobs.confirmHistory(body));
   }
 
   @Post(':id/clear-fence')

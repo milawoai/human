@@ -1,3 +1,4 @@
+import { rejectDeletedKey } from './job-history';
 import { admissionLimit, managedStates } from '../persistence/job-queue.repository';
 import { randomUUID } from 'node:crypto';
 import type { DataSource } from 'typeorm';
@@ -42,6 +43,7 @@ export class JobRepository {
     const input = parseSubmitJob(value, this.maxPromptChars);
     const request = { scopeKey, idempotencyKey: input.idempotencyKey, specHash: fingerprintJob(input) };
     return jobTransaction(this.db, () => {
+      rejectDeletedKey(this.db, scopeKey, input.idempotencyKey);
       const row = this.db.prepare('SELECT * FROM motor_jobs WHERE scope_key = ? AND idempotency_key = ?')
         .get(scopeKey, input.idempotencyKey) as JobRow | undefined;
       const busy = admissionLimit(this.db, this.maxManagedJobs);
@@ -221,6 +223,9 @@ export class JobRepository {
 
   private row(scopeKey: string, jobId: string): JobRow {
     const row = this.db.prepare('SELECT * FROM motor_jobs WHERE job_id = ? AND scope_key = ?').get(jobId, scopeKey) as JobRow | undefined;
+    if (!row && this.db.prepare('SELECT 1 FROM motor_job_deletions WHERE job_id=? AND scope_key=?').get(jobId, scopeKey)) {
+      throw new JobError('JOB_DELETED', '任务记录已删除');
+    }
     if (!row) throw new JobError('JOB_NOT_FOUND', 'Job not found in this scope');
     return row;
   }

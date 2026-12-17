@@ -20,6 +20,7 @@ export const defineHandlers = {
   jobQueue: {
     openQueue: { desc: '打开后台任务' },
     snapshot: { servicesName: 'backend-lifecycle', desc: '获取任务队列和资源状态' },
+    cleanHistory: { servicesName: 'backend-lifecycle', desc: '预览并确认清理已结束任务' },
     clearFence: { servicesName: 'backend-lifecycle', desc: '核实后解除任务资源隔离' }
   },
   jobWorkspaces: {

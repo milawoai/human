@@ -133,8 +133,13 @@ export class JobQueueRepository {
     return this.db.prepare(`SELECT count(*) FROM motor_jobs WHERE state IN ${managedStates}`).pluck().get() as number;
   }
 
-  listByScope(scopeKey: string, recent = 50) {
+  listByScope(scopeKey: string, recent = 50, historyIds?: string[]) {
     if (!Number.isSafeInteger(recent) || recent < 0) throw new RangeError('Invalid history limit');
+    const window = historyIds
+      ? "j.state NOT IN ('succeeded','failed','cancelled') OR j.job_id IN (SELECT value FROM json_each(?))"
+      : `j.finished_at IS NULL OR j.execution_fenced=1 OR j.job_id IN
+        (SELECT job_id FROM motor_jobs WHERE scope_key=? AND finished_at IS NOT NULL
+         ORDER BY finished_at DESC,rowid DESC LIMIT ?)`;
     const rows = this.db.prepare(`SELECT j.job_id jobId,j.kind,
       CASE WHEN j.kind='agent-delegation' THEN json_extract(j.spec_json,'$.agentId') END agentId,
       j.state,j.seq,j.created_at createdAt,COALESCE(j.enqueued_at,j.created_at) enqueuedAt,
@@ -145,11 +150,9 @@ export class JobQueueRepository {
       j.execution_fenced executionFenced,j.fence_json fenceJson,
       (SELECT json_extract(p.source_json,'$.kind') FROM motor_job_plans p WHERE p.job_id=j.job_id) source,
       CASE WHEN j.state IN ${managedStates} THEN (${currentStep}) END currentStepId
-      FROM motor_jobs j WHERE j.scope_key=? AND (j.finished_at IS NULL OR j.execution_fenced=1 OR j.job_id IN
-        (SELECT job_id FROM motor_jobs WHERE scope_key=? AND finished_at IS NOT NULL
-         ORDER BY finished_at DESC,rowid DESC LIMIT ?))
+      FROM motor_jobs j WHERE j.scope_key=? AND (${window})
       ORDER BY j.finished_at IS NOT NULL,j.finished_at DESC,j.enqueued_at,j.created_at,j.rowid`)
-      .all(scopeKey, scopeKey, recent) as QueueRow[];
+      .all(scopeKey, ...(historyIds ? [JSON.stringify(historyIds)] : [scopeKey, recent])) as QueueRow[];
     return rows.map(row => {
       const waiting = parseWaitingSnapshot(row.waiting);
       const capabilities = row.capabilities ? (JSON.parse(row.capabilities) as UnitCapabilities) : undefined;

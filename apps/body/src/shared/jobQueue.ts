@@ -29,11 +29,12 @@ export interface Resource {
   holders: { class: string; label?: string; ownerId: string }[]
 }
 export interface Snapshot {
+  history?: { total: number; version: string; offset: number; deletable: string[] }
   jobs: Job[]
   resources: Resource[]
   limits: { running: number; runningCount: number; managed: number; managedCount: number }
 }
-export const groups = ['运行与审批中', '排队等待中', '需要处理', '正在停止', '最近已结束']
+export const groups = ['运行与审批中', '排队等待中', '需要处理', '正在停止', '已结束']
 export function group(job: Pick<Job, 'state' | 'capabilities' | 'waiting'>) {
   switch (job.state) {
     case 'accepted': return 1
@@ -80,4 +81,30 @@ export function waitReason(job: Job, resources: Resource[]) {
   }
   if (job.state === 'unknown') return '未能确认执行结果，请核对后再提交。'
   return job.error?.message || job.reason || job.progress?.message || label(job.state)
+}
+
+export function historyFilter(state: string, query: string, period: string, start: string, end: string, now = new Date()) {
+  const filter: { state: string; query: string; from?: number; before?: number } = { state, query: query.trim() }
+  if (period === 'custom') {
+    if (start) filter.from = new Date(start + 'T00:00:00').getTime()
+    if (end) {
+      const next = new Date(end + 'T00:00:00')
+      filter.before = next.setDate(next.getDate() + 1)
+    }
+  } else if (period !== 'all') {
+    const day = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+    filter.before = day.setDate(day.getDate() + 1)
+    filter.from = day.setDate(day.getDate() - Number(period))
+  }
+  return filter
+}
+
+export function mergeQueuePage(previous: Snapshot | undefined, page: Snapshot) {
+  const next = page.history
+  if (!previous?.history || !next || previous.history.version !== next.version) return page
+  const existing = previous.jobs.filter(j => group(j) === 4)
+  const incoming = page.jobs.filter(j => group(j) === 4)
+  const ended = next.offset ? [...existing, ...incoming] : [...incoming, ...existing.slice(incoming.length)]
+  return { ...page, jobs: [...page.jobs.filter(j => group(j) !== 4), ...ended],
+    history: { ...next, deletable: [...new Set([...previous.history.deletable, ...next.deletable])] } }
 }
