@@ -7,7 +7,6 @@ import type { AcpAgentProfile } from './acp-agent-profile';
 import { safeAcpDiagnostic } from './acp-errors';
 
 const BASE_ENV = ['PATH', 'HOME', 'USER', 'SHELL', 'LANG', 'LC_ALL', 'TMPDIR'];
-export const PINNED_ZCODE_ACP_SERVER_VERSION = '0.99.0';
 const CONTROLLED_ENV = new Set([
   'HOME', 'XDG_CONFIG_HOME', 'ZCODE_BIN', 'ZCODE_NODE', 'ZCODE_HOME',
   'ZCODE_ACP_MODE', 'ZCODE_ACP_REMOTE', 'ZCODE_ACP_SANDBOX', 'ZCODE_DISALLOWED_TOOLS',
@@ -21,7 +20,7 @@ export interface ZCodeProfileOptions {
   bridgeVersion?: string;
 }
 
-/** Builds the pinned zcode-acp-server profile while retaining the user's ZCode-native account/MCP/Skills. */
+/** Builds the zcode-acp-server profile while retaining the user's ZCode-native account/MCP/Skills. */
 export function createZCodeProfile(options: ZCodeProfileOptions = {}): AcpAgentProfile {
   const env = options.env ?? process.env;
   const homeDir = options.homeDir ?? os.homedir();
@@ -36,9 +35,9 @@ export function createZCodeProfile(options: ZCodeProfileOptions = {}): AcpAgentP
   const bridge = options.bridgeExecutable && options.bridgeVersion
     ? { executable: options.bridgeExecutable, version: options.bridgeVersion }
     : resolveBridgeExecutable(env);
-  if (!path.isAbsolute(bridge.executable) || bridge.version !== PINNED_ZCODE_ACP_SERVER_VERSION) {
-    throw new Error(`ZCode ACP bridge must be ${PINNED_ZCODE_ACP_SERVER_VERSION}`);
-  }
+  if (!path.isAbsolute(bridge.executable)) throw new Error('ZCode ACP bridge path must be absolute');
+  if (!/^\d+\.\d+\.\d+$/.test(bridge.version)) throw new Error('ZCode ACP bridge has an invalid version');
+
 
   const childEnv: Record<string, string> = {
     HOME: homeDir,
@@ -116,7 +115,7 @@ function findOnPath(name: string, searchPath: string): string | undefined {
 
 function resolveBridgeExecutable(env: NodeJS.ProcessEnv): { executable: string; version: string } {
   const executable = findOnPath('zcode-acp-server', env.PATH ?? '');
-  if (!executable) throw new Error(`ZCode ACP bridge is unavailable; install zcode-acp-server@${PINNED_ZCODE_ACP_SERVER_VERSION}`);
+  if (!executable) throw new Error(`ZCode ACP bridge is unavailable; install zcode-acp-server`);
   const result = spawnSync(executable, ['--version'], {
     encoding: 'utf8', timeout: 3000, windowsHide: true, env,
   });
@@ -127,9 +126,6 @@ function resolveBridgeExecutable(env: NodeJS.ProcessEnv): { executable: string; 
       ?? (result.status === null ? 'timeout' : 'invalid-version');
     const detail = safeAcpDiagnostic(output);
     throw new Error(`ZCode ACP bridge version could not be determined (${code}${detail ? `, ${detail}` : ''})`);
-  }
-  if (version !== PINNED_ZCODE_ACP_SERVER_VERSION) {
-    throw new Error(`ZCode ACP bridge ${version} is not the pinned version ${PINNED_ZCODE_ACP_SERVER_VERSION}`);
   }
   return { executable, version };
 }

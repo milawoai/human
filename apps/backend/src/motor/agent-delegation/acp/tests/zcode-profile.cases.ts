@@ -13,7 +13,7 @@ export function verifyZCodeProfile(): void {
     fs.writeFileSync(appBinary, '#!/usr/bin/env node\n', { mode: 0o755 });
     const bridgeExecutable = path.join(home, 'bin', 'zcode-acp-server');
     fs.mkdirSync(path.dirname(bridgeExecutable), { recursive: true });
-    fs.writeFileSync(bridgeExecutable, '#!/bin/sh\necho 0.99.0\n', { mode: 0o755 });
+    fs.writeFileSync(bridgeExecutable, '#!/bin/sh\necho 0.116.5\n', { mode: 0o755 });
 
     const profile = createZCodeProfile({
       homeDir: home,
@@ -60,18 +60,18 @@ export function verifyZCodeProfile(): void {
       env: { HOME: home, PATH: path.dirname(bridgeExecutable) },
     });
     assert.equal(discovered.executable, bridgeExecutable);
-    assert.equal(discovered.adapterVersion, '0.99.0');
+    assert.equal(discovered.adapterVersion, '0.116.5');
     assert.deepEqual(discovered.args, ['server']);
     assert.throws(() => createZCodeProfile({
-      homeDir: home, appBinary, bridgeExecutable, bridgeVersion: '0.100.0',
+      homeDir: home, appBinary, bridgeExecutable, bridgeVersion: 'invalid',
       env: { HOME: home, PATH: '/usr/bin' },
-    }), /must be 0\.99\.0/);
+    }), /invalid version/);
     fs.rmSync(home, { recursive: true, force: true });
     assert.throws(() => createZCodeProfile({
       homeDir: home, appBinary, bridgeExecutable, bridgeVersion: '0.99.0',
       env: { ZCODE_HOME: 'relative/.zcode', PATH: '/usr/bin' },
     }), /must be absolute/);
-    console.log('PASS: ZCode profile pins the Node ACP bridge, native ZCode home and read-only tool policy');
+    console.log('PASS: ZCode profile detects the installed ACP bridge, native ZCode home and read-only tool policy');
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }

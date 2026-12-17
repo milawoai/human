@@ -73,7 +73,7 @@
       "user": {
         "summary": "可以让已接入的子 Agent 做只读工程分析并在聊天中查看结果。",
         "entry": "陪伴会话 → 子 Agent 任务卡，或托盘与 Live2D 右键菜单 → 后台任务",
-        "limits": "输入要求工程路径；Job 宿主统一解析授权目录。Claude、OpenCode、ZCode 的真人回测覆盖不同。"
+        "limits": "输入要求工程路径；Job 宿主统一解析授权目录。Claude、OpenCode、ZCode 的真人回测覆盖不同。ZCode 需要 PATH 中可查询版本的 zcode-acp-server，无固定版本要求。"
       }
     },
     {
