@@ -20,6 +20,9 @@ const query = ref('')
 const period = ref('all')
 const start = ref('')
 const end = ref('')
+const draft = computed(() => [state.value, query.value, period.value, start.value, end.value])
+const applied = ref(draft.value)
+const pendingFilters = computed(() => draft.value.some((value, index) => value !== applied.value[index]))
 const filter = ref(historyFilter('all', '', 'all', '', ''))
 const checked = ref<string[]>([])
 const notice = ref('')
@@ -42,7 +45,7 @@ function applyFilters(reset = false) {
   filter.value = historyFilter(state.value, query.value, period.value, start.value, end.value)
   checked.value = []
   notice.value = ''
-  filtersOpen.value = false
+  applied.value = draft.value
   void refresh(false, true)
 }
 async function cleanup(scope: 'one' | 'checked' | 'all') {
@@ -198,7 +201,7 @@ async function act(action: 'cancel'|'continue'|'result'|'clear-fence') {
     </form>
     <p v-if="notice" role="status">{{ notice }}</p>
     <template v-if="data">
-      <section class="strip">
+      <section class="strip resources">
         <strong>执行中 {{ data.limits.runningCount }} / {{ data.limits.running }}</strong>
         <span>排队 {{ sections[1].items.length }}</span>
         <span>需处理 {{ sections[2].items.length }}</span>
@@ -215,7 +218,7 @@ async function act(action: 'cancel'|'continue'|'result'|'clear-fence') {
         <button v-if="filtered" :disabled="busy || loading" @click="applyFilters(true)">清除筛选</button>
         <button v-if="deletable.size" :disabled="unavailable" @click="checked = checked.length === deletable.size ? [] : [...deletable]">{{ checked.length === deletable.size ? '取消全选' : '全选已加载' }}</button>
         <button v-if="checked.length" class="delete" :disabled="unavailable" @click="cleanup('checked')">删除已选（{{ checked.length }}）</button>
-        <button v-if="total" class="delete" :disabled="unavailable || filtersOpen" @click="cleanup('all')">{{ filtered ? '清理全部匹配' : '清理全部已结束' }}</button>
+        <button v-if="total" class="delete" :disabled="unavailable || (filtersOpen && pendingFilters)" @click="cleanup('all')">{{ filtered ? '清理全部匹配' : '清理全部已结束' }}</button>
       </section>
       <div v-if="!data.jobs.length && filtered" class="empty">没有符合条件的记录。</div>
       <div v-else-if="!data.jobs.length" class="empty">暂无后台任务。提交任务后，可在这里查看进度和结果。</div>
@@ -295,6 +298,7 @@ async function act(action: 'cancel'|'continue'|'result'|'clear-fence') {
   display: flex;
   flex-direction: column;
   height: 100vh;
+  overflow-y: auto;
   padding: var(--human-space-page);
   background: var(--human-bg);
   color: var(--human-text);
@@ -314,17 +318,18 @@ button { background: var(--human-surface-raised); border: none; border-radius: v
 .history, .filters, header { flex-wrap: wrap; }
 .history { margin-bottom: var(--human-spacing-3); }
 .history strong { margin-right: auto; }
-.filters input, .filters select { max-width: 100%; color: var(--human-text); background: var(--human-surface-raised); font: inherit; border-radius: var(--human-radius-control); padding: var(--human-space-control-y) var(--human-space-control-x); }
+.filters input, .filters select { box-sizing: border-box; max-width: 100%; color: var(--human-text); background: var(--human-surface-raised); font: inherit; border-radius: var(--human-radius-control); padding: var(--human-space-control-y) var(--human-space-control-x); }
 .record .row { min-width: 0; flex: 1; }
 .more { width: 100%; }
 .delete { color: var(--human-danger); }
 button:hover { background: var(--human-surface-hover); }
 button:disabled { cursor: default; opacity: .6; }
 .strip, aside, .row, .empty { background: var(--human-surface); border-radius: var(--human-radius-card); padding: var(--human-space-panel); }
-.strip { flex-wrap: wrap; gap: var(--human-spacing-4); max-height: 22vh; overflow: auto; }
+.strip { flex-wrap: wrap; gap: var(--human-spacing-4); flex: none; }
+.resources { max-height: 22vh; overflow: auto; }
 .strip details { margin-left: auto; }
 .strip details[open] { width: 100%; }
-.columns { min-height: 0; display: grid; grid-template-columns: minmax(0,1.3fr) minmax(0,1fr); gap: var(--human-spacing-4); }
+.columns { min-height: min(45vh, 20rem); display: grid; grid-template-columns: minmax(0,1.3fr) minmax(0,1fr); gap: var(--human-spacing-4); }
 .list, aside { overflow: auto; }
 aside { align-self: start; box-sizing: border-box; max-height: 100%; padding: var(--human-space-card); }
 .row { width: 100%; text-align: left; justify-content: space-between; color: var(--human-text); margin-bottom: var(--human-spacing-1); }
