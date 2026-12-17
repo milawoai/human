@@ -40,6 +40,7 @@ app.whenReady().then(async () => {
   app.dock?.hide()
   try {
     // Dynamic import ensures electron-store uses the isolated userData path.
+    let historyAction: unknown
     const theme = await import('../../apps/body/src/main/services/theme')
     theme.initializeTheme()
     for (const [group, methods] of Object.entries(defineHandlers)) for (const [method, config] of Object.entries(methods)) {
@@ -64,7 +65,12 @@ app.whenReady().then(async () => {
         if (channel === 'jobQueue-clearFence' && args[0] === 'fenced') {
           return { success: true, data: { jobId: 'fenced', clearedResourceKeys: ['agent:claude'] } }
         }
+        if (channel === 'jobQueue-cleanHistory') {
+          historyAction = args[0]
+          return { success:true, data:{cancelled:true} }
+        }
         if (channel === 'jobQueue-snapshot') return { success: true, data: {
+          history: { total: settled ? 2 : 0, version: String(settled), offset: 0, deletable: settled ? ['sample','legacy'] : [] },
           limits: { runningCount: 1, running: 4, managedCount: 2, managed: 50 },
           resources: [{ key: 'instance:qwen3-mlx', holders: [{ class: 'interactive' }], activeCount: 1, capacity: 1, drainingCount: 0 }],
           jobs: [
@@ -169,6 +175,22 @@ app.whenReady().then(async () => {
     assert.match(await queue.webContents.executeJavaScript("document.querySelector('.queue .output').textContent"), /apps\/backend\/src\/main\.ts:10-25/)
     const errors: string[] = []
     queue.webContents.on('console-message', (_event, _level, message) => errors.push(message))
+    await queue.webContents.executeJavaScript("document.querySelector('.queue footer .delete').click()")
+    await sleep(200)
+    assert.deepEqual(historyAction, { jobId:'legacy' })
+    await queue.webContents.executeJavaScript("document.querySelector('.record input[type=checkbox]').click()")
+    await visible('.queue .history','删除已选')
+    await queue.webContents.executeJavaScript("document.querySelector('.queue .history .delete').click()")
+    await sleep(200)
+    assert.deepEqual(historyAction, {ids:['sample']})
+    await queue.webContents.executeJavaScript("document.querySelector('.queue header button').click()")
+    await visible('.queue .filters','应用筛选')
+    await queue.webContents.executeJavaScript("document.querySelector('.queue .filters').requestSubmit()")
+    await sleep(300)
+    await queue.webContents.executeJavaScript("document.querySelector('.queue .history .delete').click()")
+    await sleep(200)
+    assert.deepEqual(historyAction, {state:'all',query:''})
+    console.log('THEME_QUEUE_HISTORY_PASS=true')
     await queue.webContents.executeJavaScript("location.hash = '/hello'")
     for (let i = 0; i < 60 && !await read(queue, '.hello-content'); i++) await sleep(50)
     assert(await read(queue, '.hello-content'))

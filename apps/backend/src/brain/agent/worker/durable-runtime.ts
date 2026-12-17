@@ -6,6 +6,7 @@ type DurableOptions = Parameters<DurableModule['Harness']['open']>[1];
 type SubmissionId = Parameters<Awaited<ReturnType<DurableModule['Harness']['open']>>['submission']>[0];
 
 const openLibraries = new Set<string>();
+export const durableLibraryOpen = (file: string) => openLibraries.has(file);
 
 /** Job host ownership must be established before opening a library. */
 export async function openDurableRuntime(

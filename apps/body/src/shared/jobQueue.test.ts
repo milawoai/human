@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 // @ts-expect-error Node strip-types needs a .ts extension.
-import { group, resourceStatus, waitReason, type Job, type Resource } from './jobQueue.ts'
+import { historyFilter, mergeQueuePage, group, resourceStatus, waitReason, type Job, type Resource } from './jobQueue.ts'
 
 const job: Job = {
   jobId: 'example', kind: 'execution-plan', title: '多步计划', state: 'running',
@@ -61,4 +61,27 @@ test('agent activity reminders only describe running jobs', () => {
   assert.equal(waitReason({ ...agent, state: 'cancelled' }, []), '已取消')
   assert.equal(waitReason({ ...agent, state: 'succeeded' }, []), '已完成')
   assert.equal(waitReason({ ...agent, state: 'failed', error: { message: '进程退出' } }, []), '进程退出')
+})
+
+test('history date windows include the entire local end date', () => {
+  const now = new Date(2026,11,17,16)
+  for (const days of [1,7,30]) {
+    assert.deepEqual(historyFilter('failed',' x ',String(days),'','',now), {
+      state:'failed',query:'x',from:new Date(2026,11,18-days).getTime(),before:new Date(2026,11,18).getTime()
+    })
+  }
+  assert.deepEqual(historyFilter('all','','custom','2026-12-01','2026-12-17'), {
+    state:'all',query:'',from:new Date(2026,11,1).getTime(),before:new Date(2026,11,18).getTime()
+  })
+})
+test('retain loaded history on live refresh, replace on revision change', () => {
+  const page = (offset:number, version:string) => ({
+    history:{offset,version,total:2,deletable:[String(offset)]},
+    jobs:[job,{...job,state:'succeeded',jobId:String(offset)}],resources:[],
+    limits:{managed:50,managedCount:1,running:4,runningCount:1}
+  })
+  const loaded = mergeQueuePage(page(0,'a'),page(1,'a'))
+  assert.deepEqual(loaded.history?.deletable,['0','1'])
+  assert.equal(mergeQueuePage(loaded,page(0,'a')).jobs.length,3)
+  assert.equal(mergeQueuePage(loaded,page(0,'b')).jobs.length,2)
 })

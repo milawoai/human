@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, inject, onMounted, onUnmounted, ref } from 'vue'
 import type { IpcProxy } from '@renderer/plugin/ipc'
-import { groups, group, label, title, resourceStatus, waitReason } from '@shared/jobQueue'
+import { groups, group, label, title, resourceStatus, waitReason, historyFilter, mergeQueuePage } from '@shared/jobQueue'
 import type { Snapshot, Job } from '@shared/jobQueue'
 
 const ipc = inject<IpcProxy>('ipc')!
@@ -14,6 +14,58 @@ const sections = computed(() => groups.map((name, i) => ({
 const error = ref('')
 const feedback = ref('')
 const busy = ref(false)
+const filtersOpen = ref(false)
+const state = ref('all')
+const query = ref('')
+const period = ref('all')
+const start = ref('')
+const end = ref('')
+const filter = ref(historyFilter('all', '', 'all', '', ''))
+const checked = ref<string[]>([])
+const notice = ref('')
+const deletable = computed(() => new Set(data.value?.history?.deletable ?? []))
+const loaded = computed(() => sections.value[4].items.length)
+const total = computed(() => data.value?.history?.total ?? loaded.value)
+const filtered = computed(() => filter.value.state !== 'all' || filter.value.query || filter.value.from != null || filter.value.before != null)
+const unavailable = computed(() => busy.value || loading.value || !!error.value)
+
+function applyFilters(reset = false) {
+  if (busy.value || loading.value) return
+  if (reset) {
+    state.value = period.value = 'all'
+    query.value = start.value = end.value = ''
+  }
+  if (period.value === 'custom' && start.value && end.value && start.value > end.value) {
+    notice.value = '开始日期不能晚于结束日期'
+    return
+  }
+  filter.value = historyFilter(state.value, query.value, period.value, start.value, end.value)
+  checked.value = []
+  notice.value = ''
+  filtersOpen.value = false
+  void refresh(false, true)
+}
+async function cleanup(scope: 'one' | 'checked' | 'all') {
+  if (unavailable.value || !data.value?.history) return
+  const request = scope === 'one' ? { jobId: selected.value } : scope === 'checked'
+    ? { ids: [...checked.value] } : { ...filter.value }
+  busy.value = true
+  notice.value = ''
+  try {
+    const reply = await ipc.jobQueue.cleanHistory(request)
+    if (!reply.success) throw Error(reply.msg || '清理未完成')
+    if (reply.data.cancelled) return
+    result.value = undefined
+    checked.value = []
+    notice.value = '已删除 ' + reply.data.deleted + ' 条记录。' +
+      (reply.data.pending ? reply.data.pending + ' 个执行库待回收，重启后重试。' : '')
+  } catch (e) {
+    notice.value = e instanceof Error ? e.message : '清理状态未知，请刷新任务列表'
+  } finally {
+    busy.value = false
+    schedule()
+  }
+}
 const online = ref(false)
 const loading = ref(false)
 const result = ref<{
@@ -37,15 +89,22 @@ let pending = false
 let closed = false
 let timer: ReturnType<typeof setTimeout> | undefined
 let fallback: ReturnType<typeof setInterval>
-async function refresh() {
+async function refresh(more = false, reset = false) {
   if (closed) return
   if (loading.value) { pending = true; return }
   loading.value = true
   try {
-    const reply = await ipc.jobQueue.snapshot()
+    const reply = await ipc.jobQueue.snapshot({
+      filter: { ...filter.value }, offset: more ? loaded.value : 0, version: data.value?.history?.version
+    })
     if (!reply.success) throw Error(reply.msg || '无法查询任务')
     const snapshot: Snapshot = reply.data
-    data.value = snapshot
+    const changed = data.value?.history?.version !== snapshot.history?.version
+    data.value = mergeQueuePage(reset ? undefined : data.value, snapshot)
+    if (changed || reset) {
+      checked.value = checked.value.filter(id => deletable.value.has(id))
+      if (more && changed) notice.value = '历史记录有变化，已重新加载第一页。'
+    }
     if (!active.value) select(snapshot.jobs[0]?.jobId || '')
     error.value = ''
   } catch (e) {
@@ -116,9 +175,28 @@ async function act(action: 'cancel'|'continue'|'result'|'clear-fence') {
     <header>
       <h1>后台任务</h1>
       <small role="status">{{ error ? '连接异常' : online ? '实时更新' : '定时刷新' }}</small>
-      <button :disabled="loading" @click="refresh">刷新</button>
+      <button :aria-expanded="filtersOpen" @click="filtersOpen = !filtersOpen">{{ filtered ? '已筛选' : '筛选历史' }}</button>
+      <button :disabled="loading" @click="refresh()">刷新</button>
     </header>
     <p v-if="error" class="warn" role="alert">{{ error }}。请检查桌面托管的后端。{{ data ? '当前显示上次快照。' : '' }}</p>
+    <form v-if="filtersOpen" class="strip filters" @submit.prevent="applyFilters()">
+      <input v-model="query" type="search" maxlength="128" placeholder="任务名称或编号" aria-label="搜索任务名称或编号">
+      <select v-model="state" aria-label="任务状态">
+        <option value="all">全部已结束</option><option value="succeeded">已完成</option>
+        <option value="failed">失败</option><option value="cancelled">已取消</option>
+      </select>
+      <select v-model="period" aria-label="完成日期">
+        <option value="all">全部日期</option><option value="1">今天</option>
+        <option value="7">最近 7 天</option><option value="30">最近 30 天</option><option value="custom">自定义日期</option>
+      </select>
+      <template v-if="period === 'custom'">
+        <label>从 <input v-model="start" type="date"></label>
+        <label>至 <input v-model="end" type="date"></label>
+      </template>
+      <button :disabled="busy || loading">应用筛选</button>
+      <button type="button" :disabled="busy || loading" @click="applyFilters(true)">重置</button>
+    </form>
+    <p v-if="notice" role="status">{{ notice }}</p>
     <template v-if="data">
       <section class="strip">
         <strong>执行中 {{ data.limits.runningCount }} / {{ data.limits.running }}</strong>
@@ -132,17 +210,30 @@ async function act(action: 'cancel'|'continue'|'result'|'clear-fence') {
           </p>
         </details>
       </section>
-      <div v-if="!data.jobs.length" class="empty">暂无后台任务。提交任务后，可在这里查看进度和结果。</div>
+      <section v-if="data.history" class="history">
+        <strong>{{ filtered ? '匹配记录' : '已结束' }} {{ loaded }} / {{ total }}</strong>
+        <button v-if="filtered" :disabled="busy || loading" @click="applyFilters(true)">清除筛选</button>
+        <button v-if="deletable.size" :disabled="unavailable" @click="checked = checked.length === deletable.size ? [] : [...deletable]">{{ checked.length === deletable.size ? '取消全选' : '全选已加载' }}</button>
+        <button v-if="checked.length" class="delete" :disabled="unavailable" @click="cleanup('checked')">删除已选（{{ checked.length }}）</button>
+        <button v-if="total" class="delete" :disabled="unavailable || filtersOpen" @click="cleanup('all')">{{ filtered ? '清理全部匹配' : '清理全部已结束' }}</button>
+      </section>
+      <div v-if="!data.jobs.length && filtered" class="empty">没有符合条件的记录。</div>
+      <div v-else-if="!data.jobs.length" class="empty">暂无后台任务。提交任务后，可在这里查看进度和结果。</div>
       <div v-else class="columns">
         <section class="list" aria-label="任务列表">
           <template v-for="section in sections" :key="section.name">
             <h3 v-if="section.items.length">{{ section.name }}　{{ section.items.length }}</h3>
-            <button v-for="job in section.items" :key="job.jobId" class="row"
+            <div v-for="job in section.items" :key="job.jobId" class="record">
+              <input v-if="deletable.has(job.jobId)" v-model="checked" type="checkbox" :value="job.jobId"
+                :disabled="unavailable" :aria-label="'选择 ' + title(job) + ' ' + job.jobId">
+              <button class="row"
               :aria-pressed="job.jobId === selected" @click="select(job.jobId)">
               <span><strong>{{ title(job) }}</strong><small>{{ subtitle(job) }} · {{ group(job)===1 ? waitReason(job,data.resources) : time(job.finishedAt || job.createdAt) }}</small></span>
               <b :class="{alert: [1,2,3].includes(group(job)), failed: job.state==='failed'}">{{ group(job)===1 ? '排队中' : label(job.state) }}</b>
-            </button>
+              </button>
+            </div>
           </template>
+          <button v-if="loaded < total" class="more" :disabled="unavailable" @click="refresh(true)">加载更多（{{ loaded }} / {{ total }}）</button>
         </section>
         <aside v-if="active" :key="active.jobId" aria-label="任务详情">
           <small>{{ subtitle(active) }}</small>
@@ -171,6 +262,7 @@ async function act(action: 'cancel'|'continue'|'result'|'clear-fence') {
               {{ active.capabilities.canWithdraw ? '撤回' : '取消' }}任务
             </button>
             <button v-if="group(active)===4 || (active.kind==='execution-plan' && active.state==='unknown')" :disabled="busy || !!error" @click="act('result')">查看结果</button>
+            <button v-if="deletable.has(active.jobId)" class="delete" :disabled="unavailable" @click="cleanup('one')">删除记录</button>
           </footer>
           <p v-if="feedback" role="alert">{{ feedback }}</p>
           <section v-if="result" class="output">
@@ -218,6 +310,14 @@ h3 { margin: var(--human-spacing-4) 0 var(--human-spacing-2); font-size: var(--h
 small { display: block; color: var(--human-text-muted); font-size: var(--human-text-xs); }
 button, summary { cursor: pointer; color: var(--human-accent); font: inherit; }
 button { background: var(--human-surface-raised); border: none; border-radius: var(--human-radius-control); padding: var(--human-space-control-y) var(--human-space-control-x); }
+.history, .filters, .record { display: flex; align-items: center; gap: var(--human-spacing-2); }
+.history, .filters, header { flex-wrap: wrap; }
+.history { margin-bottom: var(--human-spacing-3); }
+.history strong { margin-right: auto; }
+.filters input, .filters select { max-width: 100%; color: var(--human-text); background: var(--human-surface-raised); font: inherit; border-radius: var(--human-radius-control); padding: var(--human-space-control-y) var(--human-space-control-x); }
+.record .row { min-width: 0; flex: 1; }
+.more { width: 100%; }
+.delete { color: var(--human-danger); }
 button:hover { background: var(--human-surface-hover); }
 button:disabled { cursor: default; opacity: .6; }
 .strip, aside, .row, .empty { background: var(--human-surface); border-radius: var(--human-radius-card); padding: var(--human-space-panel); }

@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { historyCases } from './job-history-cases';
 import { queueCases } from './job-queue-cases';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -170,6 +171,7 @@ async function main() {
     assert.equal((await migrationSource.query('PRAGMA foreign_key_check')).length, 0);
     console.log('PASS: v3-to-v7 migration preserves history and validates the pre-migration WAL backup');
     await queueCases(directory);
+    await historyCases();
     console.log('Job storage: ALL GROUPS PASS (isolated SQLite and fixture hosts; no model requests)');
   } finally {
     await Promise.all(connections.filter(s => s.isInitialized).map(s => s.destroy()));

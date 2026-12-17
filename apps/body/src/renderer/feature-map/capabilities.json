@@ -97,7 +97,8 @@
         "tracking": [
           "human-bf1.1",
           "human-43t",
-          "human-5au"
+          "human-5au",
+          "human-5au.1"
         ],
         "evidence": [
           "apps/body/src/main/services/jobQueue/index.ts",
@@ -124,14 +125,17 @@
           "event:motor.job.settled",
           "event:motor.job.queue.changed",
           "http:GET /runtime/jobs/queue",
-          "http:POST /runtime/jobs/:id/clear-fence"
+          "http:POST /runtime/jobs/:id/clear-fence",
+          "http:POST /runtime/jobs/history/list",
+          "http:POST /runtime/jobs/history/preview",
+          "http:POST /runtime/jobs/history/confirm"
         ],
         "expansion": "旧任务与计划步骤统一调度，默认最多在管 50 个、并行 4 个。审批让出运行名额，保留独占资源。后端统一队列查询、取消、围栏解除与计划事件已交付，桌面双入口队列窗（含断线兜底、端口变更重连、解除隔离与折叠参考证据）已通过 2026-12-17 真人回测。"
       },
       "user": {
         "summary": "在独立窗口查看全部后台任务与共享资源占用，互不冲突的任务自动并行，支持撤回、取消、继续、解除隔离与查看结果。",
         "entry": "托盘菜单或 Live2D 右键菜单 → 后台任务",
-        "limits": "任务可以排队，不争用同一资源的任务可以并行。可查看等待原因、按权限撤回或取消任务、继续已中断的可恢复任务，并在核实外部调用停止后解除跨重启资源隔离。重启后，未派发的工作会重新检查，执行结果不明的步骤不会自动重跑。清除任务卡只移除界面引用。"
+        "limits": "任务可以排队，不争用同一资源的任务可以并行。可查看等待原因、按权限撤回或取消任务、继续已中断的可恢复任务，并在核实外部调用停止后解除跨重启资源隔离。重启后，未派发的工作会重新检查，执行结果不明的步骤不会自动重跑。历史每页 50 条，按名称、编号、状态和完成日期筛选，可确认删除单条、勾选或全部匹配记录。清除聊天任务卡只移除界面引用。"
       }
     },
     {

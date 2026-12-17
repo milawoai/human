@@ -1,3 +1,4 @@
+import { JobHistory } from '../persistence/job-history';
 import { JobSchedulerService } from '../scheduler/job-scheduler.service';
 import { LegacyUnitAdapter } from '../scheduler/legacy-unit-adapter';
 import { MotorResourcePool } from '../../resources/resource-pool.service';
@@ -38,7 +39,10 @@ import type { AcpAgentRegistry } from '@/motor/agent-delegation/acp/acp-agent-re
 export class JobsHostService implements OnModuleInit, OnApplicationBootstrap, BeforeApplicationShutdown {
   private readonly logger = new Logger(JobsHostService.name);
   private readonly registry = new JobExecutorRegistry();
+  private history?: JobHistory;
   private durable?: JobExecutor<typeof DURABLE_JOB_KIND> & {
+    isOpen?(jobId: string): boolean;
+    remove?(jobId: string): void;
     validateResume(spec: PiWorkspaceSpec, jobId: string, previouslyStarted: boolean): Promise<void>;
     reconcile(jobId: string, cancelled: boolean): Promise<WorkerOutcome | undefined>;
   };
@@ -163,6 +167,11 @@ export class JobsHostService implements OnModuleInit, OnApplicationBootstrap, Be
         }
         try { this.events.changed(state); } catch { this.logger.warn('Job recovery notification failed'); }
       }
+      const durable = this.durable;
+      this.history = new JobHistory(jobDatabase(this.source), runtimeIdentity.instanceId, this.scopeKey,
+        durable?.isOpen && durable.remove ? { isOpen: durable.isOpen.bind(durable), remove: durable.remove.bind(durable) } : undefined,
+        () => new Map(this.planTools.list().map(t => [t.toolId + '\0' + t.version, t.name])));
+      if (this.history.retry()) this.logger.warn('Durable history cleanup pending');
       this.unsubscribePool = this.pool.onChanged(event => {
         try { this.events.queueChanged?.(event); } catch { this.logger.warn('Job queue notification failed'); }
       });
@@ -206,6 +215,24 @@ export class JobsHostService implements OnModuleInit, OnApplicationBootstrap, Be
   cancelPlan(jobId: string) { this.ready(); return this.plans!.cancel(this.scopeKey, jobId); }
   planStatus(jobId: string) { this.ready(); return this.plans!.status(this.scopeKey, jobId); }
   planResult(jobId: string) { this.ready(); return this.plans!.result(this.scopeKey, jobId); }
+
+  listHistory(input: unknown) {
+    this.ready();
+    const { ids, ...history } = this.history!.list(input);
+    const jobs = this.buildQueueItems(0, ids);
+    const byId = new Map(jobs.map(job => [job.jobId,job]));
+    return { history, jobs: [...jobs.filter(job => !ids.includes(job.jobId)), ...ids.map(id => byId.get(id)!)],
+      resources: this.pool.snapshot(), limits: this.queueLimits() };
+  }
+
+  previewHistory(input: unknown) { this.ready(); return this.history!.preview(input); }
+  confirmHistory(input: unknown) {
+    this.ready();
+    const result = this.history!.confirm(input);
+    try { this.events.queueChanged?.({ reason: 'history_deleted', timestamp: Date.now() }); }
+    catch { this.logger.warn('Job history notification failed'); }
+    return result;
+  }
 
   clearFence(jobId: string): { jobId: string; clearedResourceKeys: string[] } {
     this.ready();
@@ -274,8 +301,8 @@ export class JobsHostService implements OnModuleInit, OnApplicationBootstrap, Be
     };
   }
 
-  private buildQueueItems(recent: number): JobQueueItem[] {
-    const rows = this.queueRepo!.listByScope(this.scopeKey, recent);
+  private buildQueueItems(recent: number, ids?: string[]): JobQueueItem[] {
+    const rows = this.queueRepo!.listByScope(this.scopeKey, recent, ids);
     const planIds = rows.filter(row => row.kind === 'execution-plan').map(row => row.jobId);
     const planStatuses = planIds.length ? this.plans!.statuses(this.scopeKey, planIds) : new Map();
     return rows.map(row => {

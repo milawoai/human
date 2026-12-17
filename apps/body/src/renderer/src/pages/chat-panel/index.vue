@@ -115,10 +115,10 @@ const rememberDelegationJob = (conversationId: string, jobId: string) => {
 
 const jobStateLabel = (state: string) => ({
   accepted: '排队中', running: '分析中', awaiting_approval: '等待文件访问确认', cancelling: '正在取消',
-  succeeded: '分析完成', failed: '分析失败', cancelled: '已取消', unknown: '状态待确认'
+  deleted: '任务记录已删除', succeeded: '分析完成', failed: '分析失败', cancelled: '已取消', unknown: '状态待确认'
 }[state] || state)
 
-const isTerminalJobState = (state: string) => ['succeeded', 'failed', 'cancelled', 'unknown'].includes(state)
+const isTerminalJobState = (state: string) => ['succeeded', 'failed', 'cancelled', 'unknown', 'deleted'].includes(state)
 
 const scheduleDelegationRefresh = (jobId: string, delayMs: number) => {
   if (!delegationJobs.value.some(job => job.jobId === jobId)) return
@@ -133,6 +133,16 @@ const clearDelegationPolling = () => {
   delegationPollsInFlight.clear()
 }
 
+function markDeleted(card: DelegationJobCard) {
+  clearTimeout(delegationPollTimers.get(card.jobId))
+  delegationPollTimers.delete(card.jobId)
+  Object.assign(card, { state: 'deleted', report: undefined, evidence: undefined, progress: undefined, error: undefined })
+}
+function handleDeleted(_: unknown, ids: string[]) {
+  const removed = new Set(ids)
+  for (const card of delegationJobs.value) if (removed.has(card.jobId)) markDeleted(card)
+}
+
 const refreshDelegationJob = async (jobId: string) => {
   if (disposed || delegationPollsInFlight.has(jobId)) return
   delegationPollsInFlight.add(jobId)
@@ -143,7 +153,8 @@ const refreshDelegationJob = async (jobId: string) => {
   }
   try {
     const response = await ipc.sense.getAgentDelegationJob(jobId)
-    if (!delegationJobs.value.includes(card)) return
+    if (!delegationJobs.value.includes(card) || card.state === 'deleted') return
+    if (response?.code === 'JOB_DELETED') return markDeleted(card)
     if (!response?.success || !response.data) {
       card.error = response?.msg || '读取任务状态失败，将继续检查'
       scheduleDelegationRefresh(jobId, 4000)
@@ -156,6 +167,7 @@ const refreshDelegationJob = async (jobId: string) => {
     card.error = typeof snapshot.error?.message === 'string' ? snapshot.error.message : undefined
     if (card.state === 'succeeded' && !card.report) {
       const result = await ipc.sense.getAgentDelegationResult(jobId)
+      if (String(card.state) === 'deleted' || result?.code === 'JOB_DELETED') return markDeleted(card)
       if (result?.success && result.data) {
         card.report = typeof result.data.report === 'string' ? result.data.report : ''
         card.evidence = Array.isArray(result.data.evidence) ? result.data.evidence : []
@@ -168,6 +180,7 @@ const refreshDelegationJob = async (jobId: string) => {
       scheduleDelegationRefresh(jobId, 1500)
     }
   } catch (error) {
+    if (card.state === 'deleted') return
     card.error = error instanceof Error ? error.message : '读取任务状态失败，将继续检查'
     scheduleDelegationRefresh(jobId, 4000)
   } finally {
@@ -813,7 +826,9 @@ const doSwitchModel = async (profile: string, model: string) => {
   }
 }
 
+let stopDeleted: (() => void) | undefined
 onMounted(async () => {
+  stopDeleted = window.electron.ipcRenderer.on('queue:deleted', handleDeleted)
   window.addEventListener('beforeunload', beforeUnloadSpeech)
   void loadModels()
   window.electron.ipcRenderer.on('sense:hearing-event', handleHearingEvent)
@@ -829,6 +844,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  stopDeleted?.()
   window.removeEventListener('beforeunload', beforeUnloadSpeech)
   disposed = true
   clearDelegationPolling()
@@ -962,7 +978,7 @@ onUnmounted(() => {
                   size="small"
                   text
                   icon="pi pi-times"
-                  title="仅从本会话移除此任务卡，Job 记录仍保留"
+                  title="仅从本会话移除此任务卡"
                   aria-label="移除任务卡"
                   @click="removeDelegationJobCards([job.jobId])"
                 />

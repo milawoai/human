@@ -1,4 +1,4 @@
-import { app, BrowserWindow } from 'electron'
+import { app, BrowserWindow, dialog } from 'electron'
 import { join } from 'node:path'
 import store from '../../store'
 import { WindowManager } from '../../windowManager'
@@ -117,9 +117,43 @@ export async function openSettings() { WindowManager.getInstance().showMainWindo
 import { desktopJobApprovals } from '../job-workspaces/approval-dialog'
 
 
-export async function snapshot() {
+export async function snapshot(page?: unknown) {
   if (!manager || quitting || applying) throw Error('暂时无法连接托管后端')
-  return manager.ports.requestPlanJob('queue', null)
+  return page ? manager.ports.requestPlanJob('history/list', page) : manager.ports.requestPlanJob('queue', null)
+}
+
+export async function cleanHistory(filter: unknown) {
+  const host = manager
+  if (!host || quitting || applying) throw Error('暂时无法连接托管后端')
+  const preview = await host.ports.requestPlanJob('history/preview', filter)
+  if (!preview.success) return preview
+  const { count, token, protectedCount, durableCount, filter: scope } = preview.data
+  if (!count) return { success: false, msg: '没有可清理的任务，已保护 ' + protectedCount + ' 条记录。' }
+  const states: Record<string,string> = { all: '全部已结束', succeeded: '已完成', failed: '失败', cancelled: '已取消' }
+  const range = scope.jobId ? '任务编号 ' + scope.jobId : scope.ids ? '已勾选 ' + scope.ids.length + ' 条' : [
+    states[scope.state] + '任务（含未加载的匹配记录）',
+    scope.query ? '名称或编号包含「' + scope.query + '」' : '',
+    scope.from == null ? '' : '从 ' + new Date(scope.from).toLocaleDateString(),
+    scope.before == null ? '' : '至 ' + new Date(scope.before - 1).toLocaleDateString()
+  ].filter(Boolean).join(' ')
+  const answer = await dialog.showMessageBox({
+    type: 'warning', buttons: ['取消', '永久删除'], defaultId: 0, cancelId: 0,
+    message: '确认永久删除 ' + count + ' 条任务记录？',
+    detail: [range, '已排除 ' + protectedCount + ' 条受保护记录。',
+      '将删除对应报告、审批和步骤记录，以及 ' + durableCount + ' 个任务的专属执行库。保留防重复执行凭证。',
+      '不会删除工程文件、音频或外部 Agent 会话。此操作无法撤销。'].join('\n')
+  })
+  if (answer.response !== 1) return { success: true, data: { cancelled: true } }
+  if (host !== manager || quitting || applying) throw Error('托管后端已变化，请重新预览')
+  const reply = await host.ports.requestPlanJob('history/confirm', { token })
+  if (reply.success) {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed() && !win.webContents.isDestroyed() && win.webContents.getURL().includes('/chat-panel')) {
+        win.webContents.send('queue:deleted', reply.data.ids)
+      }
+    }
+  }
+  return reply
 }
 
 export async function clearFence(jobId: unknown) {

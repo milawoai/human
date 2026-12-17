@@ -120,6 +120,11 @@ export function initializeJobSchema(db: Database): void {
       if (versions[0].version < 6) migrateJobKindSchema(db, 6);
       if (versions[0].version < 7) migrateQueueSchema(db);
     }
+    // Independent retention ledger. Never store prompt, report or plaintext request key.
+    db.exec(`CREATE TABLE IF NOT EXISTS motor_job_deletions (
+      job_id TEXT PRIMARY KEY NOT NULL, scope_key TEXT NOT NULL, key_hash TEXT NOT NULL,
+      deleted_at INTEGER NOT NULL, pending INTEGER NOT NULL CHECK(pending IN (0,1)),
+      UNIQUE(scope_key, key_hash))`);
   });
 }
 

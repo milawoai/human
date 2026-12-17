@@ -1,12 +1,12 @@
 import { createHash } from 'node:crypto';
-import { statSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { lstatSync, realpathSync, readdirSync, unlinkSync, rmdirSync, statSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { JobError } from '@/motor/jobs/jobs.errors';
 import { DURABLE_JOB_KIND, type JobExecutor, type PiWorkspaceSpec, type WorkerOutcome } from '@/motor/jobs/jobs.types';
 import type { JobWorkspaceGrants } from '@/motor/jobs/core/workspace-grants';
 import type { LlmService } from '../../language-center/llm.service';
 import type { ProviderAuthService } from '../../language-center/provider-auth.service';
-import { openDurableRuntime } from './durable-runtime';
+import { durableLibraryOpen, openDurableRuntime } from './durable-runtime';
 import { WorkspacePolicy } from './workspace-policy';
 
 type Runtime = Awaited<ReturnType<typeof openDurableRuntime>>;
@@ -17,6 +17,29 @@ const failed = (code: string, message: string): WorkerOutcome => ({ outcome: 'fa
 export class DurableWorkspaceExecutor implements JobExecutor<typeof DURABLE_JOB_KIND> {
   constructor(private readonly grants: JobWorkspaceGrants, private readonly llm: LlmService,
     private readonly auth: ProviderAuthService, private readonly directory: string) {}
+
+  isOpen(jobId: string) {
+    try { return durableLibraryOpen(join(realpathSync(this.path(jobId)), 'run.sqlite')); }
+    catch (error) { return (error as NodeJS.ErrnoException).code !== 'ENOENT'; }
+  }
+
+  remove(jobId: string) {
+    const directory = this.path(jobId);
+    // Only direct, known storage files. Never recurse, follow a link, or interpret evidence paths.
+    if (!lstatSync(this.directory, { throwIfNoEntry: false })) return;
+    if (!lstatSync(this.directory).isDirectory()) throw new Error('Unsafe Durable root');
+    const stat = lstatSync(directory, { throwIfNoEntry: false });
+    if (!stat) return;
+    if (!stat.isDirectory() || this.isOpen(jobId)) throw new Error('Unsafe or active Durable library');
+    const files = readdirSync(directory);
+    for (const file of files) {
+      const info = lstatSync(join(directory, file));
+      if (!['scope','tools.json','tools.json.tmp','run.sqlite','run.sqlite-wal','run.sqlite-shm','run.sqlite-journal'].includes(file)
+        || !info.isFile() || info.nlink !== 1) throw new Error('Unexpected Durable file');
+    }
+    for (const file of files) unlinkSync(join(directory, file));
+    rmdirSync(directory);
+  }
 
   private path(jobId: string) {
     if (!/^[a-f0-9-]{36}$/.test(jobId)) throw new Error('Invalid durable Job identifier');
