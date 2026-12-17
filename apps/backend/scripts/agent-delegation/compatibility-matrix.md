@@ -7,8 +7,8 @@
 | 候选 | ACP 启动入口 | 本机状态 | 模型/认证状态 | 结论 |
 |---|---|---|---|---|
 | OpenCode | `opencode acp` | curl 安装的 CLI 2.4.2（`~/.opencode/bin/opencode`）；生产 ACP profile 的 initialize/session/new 通过 | 用户 2026-12-02 反馈 OpenCode 功能回测无问题；本表尚未收到具体 Job/权限证据 | 已接入通用 Host；MCP/Skills 调用与权限细节仍需按实际回测记录补充 |
-| Codex | 官方 `@agentclientprotocol/codex-acp@2.12.1` | `codex` CLI 存在；adapter 由固定版本 npx 执行并缓存于 npm `_npx`，未安装到工程或全局 | 用户显式提供 `/Users/zhou/.codex` 后空会话创建成功；未发 prompt | ACP initialize/session/new 真人验证通过；只读权限实际效果、stream/cancel 和模型路径仍待验证 |
-| Claude Agent SDK | 官方 `@agentclientprotocol/claude-agent-acp` | `claude` CLI 存在；adapter 未安装 | Claude SDK/provider 路径未验证 | 可作为 Claude 控制候选；ACP v2 仍 preview，第三方 provider/凭据边界另测 |
+| Codex | 官方 `@agentclientprotocol/codex-acp@2.12.1` | `codex` CLI 存在；已接入共享 Host，读取本机适配器版本。2.12.1 为测试版本，未锁定；会话须确认 read-only | 用户显式提供 `/Users/zhou/.codex` 后空会话创建成功；未发 prompt | ACP initialize/session/new 真人验证通过；只读权限实际效果、stream/cancel 和模型路径仍待验证 |
+| Claude Agent SDK | 官方 `@agentclientprotocol/claude-agent-acp` | `claude` CLI 存在；读取已安装包或 npx 缓存版本 | Claude SDK/provider 路径未验证 | 可作为 Claude 控制候选；ACP v2 仍 preview，第三方 provider/凭据边界另测 |
 | Pi Coding Agent | `@openma/pi-acp` / 独立维护的 `pi-acp` fork | adapter 未安装 | `@openma/pi-acp` 要求 Node >=22.19 与 Pi SDK >=1.3，并复用 Pi 用户配置、凭据、extensions、skills 与 sessions | 不直接作为 Human production profile；先完成配置/工具隔离审查 |
 | ZCode | `zcode-acp-server server` | Human profile 读取 bridge 实际版本，不锁定版本，从 PATH 自动发现；ZCode CLI 自动定位 `/Applications/ZCode.app/Contents/Resources/glm/zcode.cjs`；外部桥接器需用户侧安装，未打进 Electron | ACP initialize/authenticate/session-new 真人验证通过；GLM Coding Plan 与真实模型未验证 | 已接入共享 Host；零 prompt 握手约 61.8 秒。Electron 实际任务、原生 MCP/Skills、read-only 权限边界仍待验证 |
 | Human 内嵌 Pi | `PiWorkspaceExecutor`（非 ACP） | 代码已存在 | Human GLM/MiniMax profile 未在此 Spike 运行 | 保留作为无 ACP 路径候选；另建真实模型回测记录 |
@@ -19,7 +19,7 @@ ACP 生态远不止 Codex 和 OpenCode。官方 Registry 的 2026-11-29 协议�
 
 | 候选 | 对本项目的价值 | 当前证据与状态 |
 |---|---|---|
-| Claude Agent ACP | 本轮范围：控制 Claude Code | 官方 `@agentclientprotocol/claude-agent-acp` 适配器基于 Claude Agent SDK；当前新增固定版本、隔离配置目录的空会话探针。尚待真人本机握手；stream/cancel/只读权限仍待验证 |
+| Claude Agent ACP | 本轮范围：控制 Claude Code | 官方 `@agentclientprotocol/claude-agent-acp` 适配器基于 Claude Agent SDK；空会话探针使用隔离配置目录，适配器版本不锁定。尚待真人本机握手；stream/cancel/只读权限仍待验证 |
 | Gemini CLI | 后续候选 | 本机有 `gemini` 命令；本轮不验证 |
 | Pi ACP | 后续候选 | Registry 有 `pi-acp`；本轮不验证。用户配置/凭据/extensions 隔离仍是风险 |
 | GLM ACP Agent (`glm-acp-agent`) | 后续候选 | 面向 Z.AI GLM Coding Plan 的第三方项目；本轮不安装、不运行 |
@@ -34,7 +34,7 @@ ACP 生态远不止 Codex 和 OpenCode。官方 Registry 的 2026-11-29 协议�
 | Fixture wire smoke | 仓库 mock ACP Agent | stable ACP v1 fixture | 无模型调用 | 通过（用户 2026-11-27） | 通过（用户 2026-11-27） | 临时空目录 | 无凭据 | 通过；仅协议夹具 |
 | A1 | OpenCode | CLI 2.4.2 (`~/.opencode/bin/opencode`) / ACP agentInfo 2.4.2 / ACP v1 | 用户当前配置待实测 | ACP 固定 prompt 流式响应待真人验证 | 未验证 | 待验证 | 默认隔离临时 HOME/XDG；显式 `HUMAN_ACP_OPENCODE_HOME` 时复用当前用户登录态与配置，MCP/skills/plugins 可按原配置加载；禁用 models.dev 在线目录拉取 | 生产 profile 经通用 Host initialize + session/new 通过；零 prompt，不代表模型调用或 Electron 端到端通过 |
 | A2 | Codex ACP adapter | adapter 2.12.1 / ACP v1 | `/Users/zhou/.codex` 登录目录（用户显式 opt-in） | 真实固定 prompt 收到流式 assistant 文本并正常结束（2026-11-30） | 未验证 | 配置 `INITIAL_AGENT_MODE=read-only`；实际权限效果未测。MCP/Skill 未被 prompt 调用，权限映射仍待验证 | 使用本机 Codex 登录态；该次请求成功，具体计费/订阅额度未核对 | `initialize`、`session/new`、一次真实 `session/prompt` 真人验证通过；尚未验证取消、真实文件读取/越界拒绝与只读执行边界 |
-| A3 | Claude Agent ACP | 固定 `@agentclientprotocol/claude-agent-acp@0.113.0` / ACP v1 | Volta Claude Code 2.1.332 + 显式 `/Users/zhou/.claude` profile | 固定 prompt 原有回归通过；本轮 Skill/MCP 组合调用有流式响应 | 未验证 | 用户 Skills 已通过 ACP 命令清单暴露；Context7 原生 MCP 经 CLI `mcp list` 报 connected，但 ACP 中两次真实请求都只观察到 `ToolSearch`，未观察到 Context7 MCP tool call | 仅使用本机显式 Claude profile；模型请求可能计入 Claude 用量 | 升级后 ACP `initialize`、`session/new` 通过；可列出 `impeccable`、`beads` 等 Skills；Impeccable 测试观察到 `Load skill` / `Read File`；Context7 健康状态为 connected，但 ACP 到 MCP 工具执行链路仍未通过 |
+| A3 | Claude Agent ACP | 历史验证 `@agentclientprotocol/claude-agent-acp@0.113.0` / ACP v1 | Volta Claude Code 2.1.332 + 显式 `/Users/zhou/.claude` profile | 固定 prompt 原有回归通过；本轮 Skill/MCP 组合调用有流式响应 | 未验证 | 用户 Skills 已通过 ACP 命令清单暴露；Context7 原生 MCP 经 CLI `mcp list` 报 connected，但 ACP 中两次真实请求都只观察到 `ToolSearch`，未观察到 Context7 MCP tool call | 仅使用本机显式 Claude profile；模型请求可能计入 Claude 用量 | 升级后 ACP `initialize`、`session/new` 通过；可列出 `impeccable`、`beads` 等 Skills；Impeccable 测试观察到 `Load skill` / `Read File`；Context7 健康状态为 connected，但 ACP 到 MCP 工具执行链路仍未通过 |
 | A4 | Pi ACP adapter | 暂缓 | 与 Human profile 分开验证 | 未验证 | 未验证 | 未验证 | 未验证 | 后续候选 |
 | A5 | ZCode ACP | 历史验证版本 `zcode-acp-server@0.99.0` / ACP v1；Node >=22；Apache-2.0 | `~/.zcode` 原生认证/Coding Plan | 未验证 | 未验证 | profile 配置 plan 模式、禁用 Bash/Edit/Write/Agent，并复用 Human 单文件 read gate；真实 MCP/Skills 权限仍未验证 | 从 Volta/PATH 安装外部桥接器，不随 Electron 打包；桥接器默认 remote 被关闭 | 已接入 shared Host；待真人运行零 prompt ACP auth/session smoke，再决定是否进入真实工程 prompt 回测 |
 

@@ -7,7 +7,7 @@ import { AcpAgentRegistry } from '../acp-agent-registry';
 
 const profile = createClaudeCodeProfile({
   homeDir: '/Users/fixture',
-  adapterEntry: '/opt/fixture/claude-agent-acp.js',
+  adapter: { entry: '/opt/fixture/claude-agent-acp.js', version: '1.5.0' },
   env: {
     PATH: '/opt/volta/bin:/usr/bin',
     HOME: '/Users/fixture',
@@ -18,7 +18,7 @@ const profile = createClaudeCodeProfile({
   },
 });
 assert.equal(profile.id, 'claude-code');
-assert.equal(profile.adapterVersion, '0.113.0');
+assert.equal(profile.adapterVersion, '1.5.0');
 assert.equal(profile.env.CLAUDE_CONFIG_DIR, '/Users/fixture/.claude');
 assert.equal(profile.env.HOME, '/Users/fixture');
 assert.equal(profile.env.MCP_LOOKUP_TOKEN, 'fixture-token');
@@ -34,7 +34,7 @@ if (process.platform !== 'win32') {
   try {
     const cli = path.join(cliDirectory, 'claude');
     fs.writeFileSync(cli, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-    const discovered = createClaudeCodeProfile({ homeDir: '/Users/fixture', adapterEntry: '/opt/fixture/adapter.js',
+    const discovered = createClaudeCodeProfile({ homeDir: '/Users/fixture', adapter: { entry: '/opt/fixture/adapter.js', version: '1.5.0' },
       env: { PATH: cliDirectory } });
     assert.equal(discovered.env.CLAUDE_CODE_EXECUTABLE, cli,
       'Claude profile should reuse the selected CLI found on PATH instead of the adapter SDK bundled CLI');

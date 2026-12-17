@@ -255,7 +255,7 @@ export class CompanionRuntimeService implements OnModuleDestroy {
           {
             toolId: 'human_agent_delegate',
             category: 'agent-delegation',
-            description: '将用户明确指定的本机工程分析任务交给可用的 Claude Code 或 OpenCode profile，只读分析并返回报告。',
+            description: '将用户明确指定的本机工程分析任务交给可用的 Claude Code、OpenCode、ZCode 或 Codex profile，只读分析并返回报告。',
           },
           {
             toolId: 'companion_response',
@@ -363,6 +363,7 @@ export class CompanionRuntimeService implements OnModuleDestroy {
 function delegationAgentName(agentId: string): string {
   if (agentId === 'claude-code') return 'Claude Code';
   if (agentId === 'opencode') return 'OpenCode';
+  if (agentId === 'codex') return 'Codex';
   if (agentId === 'zcode') return 'ZCode';
   return agentId;
 }

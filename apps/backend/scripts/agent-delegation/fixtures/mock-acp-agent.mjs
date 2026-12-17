@@ -60,7 +60,7 @@ input.on('line', line => {
       return;
     }
     sessions.add('fixture-session');
-    send({ id: message.id, result: { sessionId: 'fixture-session' } });
+    send({ id: message.id, result: { sessionId: 'fixture-session', ...(process.env.MOCK_MODE ? { modes: { currentModeId: process.env.MOCK_MODE } } : {}) } });
     return;
   }
 

@@ -4,7 +4,6 @@ import os from 'node:os';
 import path from 'node:path';
 
 const packageName = '@agentclientprotocol/claude-agent-acp';
-const expectedVersion = '0.113.0';
 const npmCache = process.env.NPM_CONFIG_CACHE ?? path.join(os.homedir(), '.npm');
 const npxRoot = path.join(npmCache, '_npx');
 
@@ -19,7 +18,7 @@ async function findAdapterEntry() {
     const packageRoot = path.join(npxRoot, cacheEntry.name, 'node_modules', packageName);
     try {
       const metadata = JSON.parse(await fs.readFile(path.join(packageRoot, 'package.json'), 'utf8'));
-      if (metadata.name === packageName && metadata.version === expectedVersion) {
+      if (metadata.name === packageName && typeof metadata.version === 'string') {
         const entry = path.join(packageRoot, 'dist', 'index.js');
         await fs.access(entry);
         const stats = await fs.stat(packageRoot);
@@ -33,7 +32,7 @@ async function findAdapterEntry() {
 
 const adapterEntry = await findAdapterEntry();
 if (!adapterEntry) {
-  console.error(`Claude ACP adapter ${expectedVersion} is missing from the npm npx cache`);
+  console.error(`Claude ACP adapter is missing from the npm npx cache`);
   process.exitCode = 1;
 } else {
   const adapter = spawn(process.execPath, [adapterEntry], {
