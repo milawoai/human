@@ -80,7 +80,7 @@
     },
     {
       "id": "background-jobs",
-      "title": "后台任务与报告",
+      "title": "后台任务队列与报告",
       "category": "任务与执行",
       "implementation": "wired",
       "desktopExposure": "daily",
@@ -116,20 +116,22 @@
           "topic:motor.job.get",
           "ipc:jobQueue-openQueue",
           "ipc:jobQueue-snapshot",
+          "ipc:jobQueue-clearFence",
           "topic:motor.job.queue.get",
           "topic:motor.job.result",
           "topic:motor.job.cancel",
           "event:motor.job.changed",
           "event:motor.job.settled",
           "event:motor.job.queue.changed",
-          "http:GET /runtime/jobs/queue"
+          "http:GET /runtime/jobs/queue",
+          "http:POST /runtime/jobs/:id/clear-fence"
         ],
-        "expansion": "旧任务与计划步骤统一调度，默认最多在管 50 个、并行 4 个。审批让出运行名额，保留独占资源。后端统一队列查询、取消接口与计划事件已接入，桌面队列支持断线定时刷新与端口变更后重连，待真人回测。"
+        "expansion": "旧任务与计划步骤统一调度，默认最多在管 50 个、并行 4 个。审批让出运行名额，保留独占资源。后端统一队列查询、取消、围栏解除与计划事件已交付，桌面双入口队列窗（含断线兜底、端口变更重连、解除隔离与折叠参考证据）已通过 2026-12-17 真人回测。"
       },
       "user": {
-        "summary": "任务受理后可以用同一个 ID 查状态、取消和取结果。",
+        "summary": "在独立窗口查看全部后台任务与共享资源占用，互不冲突的任务自动并行，支持撤回、取消、继续、解除隔离与查看结果。",
         "entry": "托盘菜单或 Live2D 右键菜单 → 后台任务",
-        "limits": "任务可以排队，不争用同一资源的任务可以并行。可查看等待原因、按权限撤回或取消任务、继续已中断的可恢复任务。重启后，未派发的工作会重新检查，执行结果不明的步骤不会自动重跑。清除任务卡只移除界面引用。"
+        "limits": "任务可以排队，不争用同一资源的任务可以并行。可查看等待原因、按权限撤回或取消任务、继续已中断的可恢复任务，并在核实外部调用停止后解除跨重启资源隔离。重启后，未派发的工作会重新检查，执行结果不明的步骤不会自动重跑。清除任务卡只移除界面引用。"
       }
     },
     {
