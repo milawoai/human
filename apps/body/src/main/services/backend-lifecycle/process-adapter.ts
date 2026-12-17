@@ -94,10 +94,11 @@ export class ProcessBackendPorts implements BackendPorts {
       catch (error) { signal.throwIfAborted(); return false }
     }, { now: Date.now, sleep: (ms, abort) => sleep(ms, undefined, { signal: abort }) }, signal, 120000, 500)
   }
-  async requestPlanJob(action: 'tools' | 'submit' | 'status' | 'result' | 'cancel' | 'queue' | 'clear-fence' | 'history/list' | 'history/preview' | 'history/confirm', value: unknown) {
+  async requestPlanJob(action: 'tools' | 'submit' | 'status' | 'result' | 'cancel' | 'queue' | 'clear-fence' | 'history/usage' | 'history/policy-preview' | 'history/policy-save' | 'history/list' | 'history/preview' | 'history/confirm', value: unknown) {
     const record = this.records.get('node')
     if (!record || !isRunning(record)) throw Error('通用 Job 需要本次桌面启动托管的后端')
-    const history = action === 'history/list' || action === 'history/preview' || action === 'history/confirm'
+    const history = action === 'history/usage' || action === 'history/policy-preview' || action === 'history/policy-save'
+      || action === 'history/list' || action === 'history/preview' || action === 'history/confirm'
     if (!history && action !== 'queue' && action !== 'tools' && action !== 'submit' && (typeof value !== 'string' || !/^[a-f0-9-]{36}$/.test(value))) {
       throw Error('任务编号无效')
     }

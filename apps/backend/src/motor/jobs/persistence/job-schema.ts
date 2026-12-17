@@ -125,6 +125,11 @@ export function initializeJobSchema(db: Database): void {
       job_id TEXT PRIMARY KEY NOT NULL, scope_key TEXT NOT NULL, key_hash TEXT NOT NULL,
       deleted_at INTEGER NOT NULL, pending INTEGER NOT NULL CHECK(pending IN (0,1)),
       UNIQUE(scope_key, key_hash))`);
+    db.exec(`CREATE TABLE IF NOT EXISTS motor_job_retention (
+      scope_key TEXT PRIMARY KEY NOT NULL, revision INTEGER NOT NULL, enabled INTEGER NOT NULL,
+      days INTEGER NOT NULL, max_count INTEGER NOT NULL, keep_failures INTEGER NOT NULL,
+      last_run INTEGER, last_deleted INTEGER NOT NULL DEFAULT 0)`);
+    db.exec('CREATE INDEX IF NOT EXISTS motor_job_approval_history ON motor_job_approvals(job_id,status)');
   });
 }
 

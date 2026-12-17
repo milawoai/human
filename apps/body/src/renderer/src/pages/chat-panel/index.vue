@@ -826,8 +826,14 @@ const doSwitchModel = async (profile: string, model: string) => {
   }
 }
 
+function recheckHistory() {
+  for (const card of delegationJobs.value) {
+    if (['succeeded','failed','cancelled'].includes(card.state)) void refreshDelegationJob(card.jobId)
+  }
+}
 let stopDeleted: (() => void) | undefined
 onMounted(async () => {
+  window.addEventListener('focus', recheckHistory)
   stopDeleted = window.electron.ipcRenderer.on('queue:deleted', handleDeleted)
   window.addEventListener('beforeunload', beforeUnloadSpeech)
   void loadModels()
@@ -844,6 +850,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  window.removeEventListener('focus', recheckHistory)
   stopDeleted?.()
   window.removeEventListener('beforeunload', beforeUnloadSpeech)
   disposed = true

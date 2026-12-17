@@ -27,6 +27,31 @@ export class JobQueueController {
     return respondJobOperation(() => this.jobs.queue(parseRecentLimit(recent)));
   }
 
+  @Post('history/usage')
+  @HttpCode(200)
+  async usage(@Req() request: Request) {
+    authorizeOwnerRequest(request, this.runtime);
+    try { return { success: true, data: await this.jobs.historyUsage() }; }
+    catch (error) {
+      if (error instanceof JobError) return {success:false,code:error.code,msg:error.message};
+      throw error;
+    }
+  }
+
+  @Post('history/policy-preview')
+  @HttpCode(200)
+  previewPolicy(@Req() request: Request, @Body() body: unknown) {
+    authorizeOwnerRequest(request, this.runtime);
+    return respondJobOperation(() => this.jobs.previewRetention(body));
+  }
+
+  @Post('history/policy-save')
+  @HttpCode(200)
+  savePolicy(@Req() request: Request, @Body() body: unknown) {
+    authorizeOwnerRequest(request, this.runtime);
+    return respondJobOperation(() => this.jobs.saveRetention(body));
+  }
+
   @Post('history/list')
   @HttpCode(200)
   list(@Req() request: Request, @Body() body: unknown) {

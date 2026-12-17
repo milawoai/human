@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import JobRetention from '@renderer/components/job-queue/JobRetention.vue'
 import CapabilityMapFrame from '@renderer/components/CapabilityMapFrame.vue'
 import BackendLifecyclePanel from '@renderer/components/BackendLifecyclePanel.vue'
 import ModelConfigPanel from '@renderer/components/ModelConfigPanel.vue'
@@ -401,7 +402,7 @@ watch(activeTab, (tab) => {
         type="button"
         @click="activeTab = 'workspaces'"
       >
-        Job 授权目录
+        Job 授权目录与清理
       </button>
       <button
         class="tab-button"
@@ -598,6 +599,7 @@ watch(activeTab, (tab) => {
           </div>
         </div>
       </div>
+      <JobRetention />
       <p class="workspace-note">Job 不会因为收到请求中的任意路径而自动获得访问权限。移除目录后，后续提交不能再使用该授权。</p>
     </section>
 

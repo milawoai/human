@@ -40,6 +40,7 @@ app.whenReady().then(async () => {
   app.dock?.hide()
   try {
     // Dynamic import ensures electron-store uses the isolated userData path.
+    let retentionAction: any
     let historyAction: unknown
     const theme = await import('../../apps/body/src/main/services/theme')
     theme.initializeTheme()
@@ -64,6 +65,14 @@ app.whenReady().then(async () => {
         }
         if (channel === 'jobQueue-clearFence' && args[0] === 'fenced') {
           return { success: true, data: { jobId: 'fenced', clearedResourceKeys: ['agent:claude'] } }
+        }
+        if (channel === 'jobQueue-historyUsage') return {success:true,data:{
+          total: 207, pending: 0, databaseBytes: 1048576, reusableBytes: 0,
+          policy: {enabled:false,days:30,limit:1000,keepFailures:true,revision:0}
+        }}
+        if (channel === 'jobQueue-setRetention') {
+          retentionAction = args[0]
+          return {success:true,data:{cancelled:true}}
         }
         if (channel === 'jobQueue-cleanHistory') {
           historyAction = args[0]
@@ -198,6 +207,20 @@ app.whenReady().then(async () => {
     await visible('.queue header', '实时更新')
     assert.doesNotMatch(errors.join(' '), /off is not a function|unmounted hook/)
     console.log('THEME_QUEUE_REMOUNT_PASS=true')
+    const settings = windows[0].webContents
+    await settings.executeJavaScript("Array.from(document.querySelectorAll('.tab-button')).find(b => b.innerText.includes('Job 授权目录')).click()")
+    for (let i=0;i<60 && !await read(windows[0], '.retention form');i++) await sleep(50)
+    assert.match(await settings.executeJavaScript("document.querySelector('.retention').innerText"), /当前已关闭/)
+    await settings.executeJavaScript("document.querySelector('.retention input[type=checkbox]').click()")
+    await sleep(150)
+    await settings.executeJavaScript("document.querySelector('.retention form').requestSubmit()")
+    await sleep(200)
+    assert.equal(retentionAction.enabled,true)
+    assert.equal(retentionAction.keepFailures,true)
+    assert.equal(retentionAction.days,30)
+    assert.equal(retentionAction.limit,1000)
+    assert.match(await settings.executeJavaScript("document.querySelector('.retention').innerText"), /原设置仍生效/)
+    console.log('THEME_RETENTION_PASS=true')
     const before = theme.status()
     assert.throws(() => theme.set({ id: 'invalid', fontScale: 1 }))
     assert.deepEqual(theme.status(), before)
