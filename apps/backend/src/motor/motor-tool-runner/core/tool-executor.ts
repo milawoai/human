@@ -302,13 +302,20 @@ export class ToolExecutor {
 
       this.logger.error(`工具执行失败: ${toolId}.${capability}, ${errorMessage}`);
 
+      const code = signal?.aborted ? ToolErrorCodes.CANCELLED :
+        ['RESOURCE_WAIT_TIMEOUT', 'RESOURCE_LEASE_INVALID', 'TOOL_STOPPED'].includes(errorMessage)
+          ? errorMessage : ToolErrorCodes.EXECUTION_ERROR;
+      const friendlyMessages: Record<string, string> = {
+        RESOURCE_WAIT_TIMEOUT: '工具所需资源正被其他任务占用，等待超时，请稍后再试',
+        RESOURCE_LEASE_INVALID: '工具资源授权已失效，请重试',
+        TOOL_STOPPED: '工具已停止或暂不可用',
+      };
+
       return {
         success: false,
         error: {
-          code: signal?.aborted ? ToolErrorCodes.CANCELLED :
-            ['RESOURCE_WAIT_TIMEOUT', 'RESOURCE_LEASE_INVALID', 'TOOL_STOPPED'].includes(errorMessage)
-              ? errorMessage : ToolErrorCodes.EXECUTION_ERROR,
-          message: errorMessage,
+          code,
+          message: friendlyMessages[code] ?? errorMessage,
         },
       };
     }

@@ -63,6 +63,17 @@ test('preserves nested plugin errors and rejects invalid audio URLs', async () =
       /模型加载失败/
     ],
     [{ success: true, data: { success: false, error: { message: '合成失败' } } }, /合成失败/],
+    [
+      {
+        success: true,
+        data: { success: false, error: { code: 'RESOURCE_WAIT_TIMEOUT', message: 'RESOURCE_WAIT_TIMEOUT' } }
+      },
+      /语音引擎正被后台任务占用/
+    ],
+    [
+      { success: true, data: { success: false, error: { code: 'TOOL_STOPPED', message: 'TOOL_STOPPED' } } },
+      /语音插件已停止/
+    ],
     [{ success: true, data: { success: true, data: {} } }, /音频/],
     [{ success: true, data: { success: true, data: { audioUrl: 'javascript:bad' } } }, /音频/]
   ] as const) {

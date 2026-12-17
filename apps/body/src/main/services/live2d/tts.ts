@@ -1,8 +1,17 @@
 type NeuralRequest = { kind: string; topic: string; payload?: unknown }
 type NeuralTrigger = (request: NeuralRequest) => Promise<any>
 
-const errorMessage = (response: any, fallback: string): string =>
-  response?.data?.error?.message || response?.error?.message || response?.msg || fallback
+const errorMessage = (response: any, fallback: string): string => {
+  const code = response?.data?.error?.code || response?.error?.code || response?.code
+  const raw = response?.data?.error?.message || response?.error?.message || response?.msg
+  if (code === 'RESOURCE_WAIT_TIMEOUT' || raw === 'RESOURCE_WAIT_TIMEOUT') {
+    return '语音引擎正被后台任务占用，等待超时，请稍后再试'
+  }
+  if (code === 'TOOL_STOPPED' || raw === 'TOOL_STOPPED') {
+    return '语音插件已停止或暂不可用'
+  }
+  return raw || fallback
+}
 
 /** Discover through the category contract; no engine IDs or Python paths in Body. */
 export async function requestTtsSynthesis(

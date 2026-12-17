@@ -60,7 +60,9 @@ export async function toolLeaseCases() {
     await turn(() => calls.length === 1);
     assert.equal(pool.inspect(key).holders[0].ownerId, id);
     assert.equal(pool.inspect(key).interactiveWaitingCount, 0);
-    assert.equal((await direct('timeout', 5)).error?.code, 'RESOURCE_WAIT_TIMEOUT');
+    const timedOut = await direct('timeout', 5);
+    assert.equal(timedOut.error?.code, 'RESOURCE_WAIT_TIMEOUT');
+    assert.match(timedOut.error?.message ?? '', /资源正被其他任务占用/);
     const abort = new AbortController();
     const cancelled = direct('abort', 500, abort.signal);
     abort.abort();
