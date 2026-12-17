@@ -79,5 +79,6 @@ export function waitReason(job: Job, resources: Resource[]) {
     return '上次执行未确认停止，已隔离资源：' + job.fence.resourceKeys.join('、') + '。请先核实外部调用已结束。'
   }
   if (job.state === 'unknown') return '未能确认执行结果，请核对后再提交。'
-  return job.error?.message || job.reason || job.progress?.message || label(job.state)
+  const progress = job.kind === 'agent-delegation' && job.state !== 'running' ? undefined : job.progress?.message
+  return job.error?.message || job.reason || progress || label(job.state)
 }

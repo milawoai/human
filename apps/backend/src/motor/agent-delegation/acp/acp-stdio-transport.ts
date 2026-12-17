@@ -1,13 +1,13 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import type { AcpAgentProfile } from './acp-agent-profile';
-import { acpMethodError } from './acp-errors';
+import { AcpError, acpMethodError } from './acp-errors';
 
 const MAX_MESSAGE_BYTES = 1024 * 1024;
 const REQUEST_TIMEOUT_MS = 60_000;
 
 interface RpcMessage { jsonrpc: '2.0'; id?: string | number; method?: string; params?: unknown; result?: unknown; error?: { code?: number; message?: string } }
-interface PendingRequest { method: string; resolve(value: unknown): void; reject(error: Error): void; timer: NodeJS.Timeout }
+interface PendingRequest { method: string; resolve(value: unknown): void; reject(error: Error): void; timer?: NodeJS.Timeout }
 interface LaunchOptions {
   cwd: string;
   onNotification?(message: RpcMessage): void;
@@ -36,28 +36,30 @@ export class AcpStdioTransport {
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     this.closed = new Promise(resolve => this.child!.once('close', () => resolve()));
+    this.child.stdin.on('error', () => this.failAll(new AcpError('ACP_WRITE_FAILED', 'ACP request stream closed')));
     this.child.stdout.on('data', chunk => this.onStdout(Buffer.from(chunk)));
     this.child.stderr.on('data', chunk => {
       const length = Buffer.byteLength(chunk);
       this.stderrBytes += length;
       // Deliberately discard stderr contents: MCP/Agent diagnostics may contain credentials.
     });
-    this.child.once('error', error => this.failAll(new Error(`ACP process could not start (${(error as NodeJS.ErrnoException).code ?? error.name})`)));
+    this.child.once('error', error => this.failAll(new AcpError('ACP_START_FAILED', `ACP process could not start (${(error as NodeJS.ErrnoException).code ?? error.name})`)));
     this.child.once('close', (code, signal) => {
-      this.failAll(new Error(`ACP process exited (code=${code ?? 'none'}, signal=${signal ?? 'none'}, stderrBytes=${this.stderrBytes})`));
+      this.failAll(new AcpError('ACP_PROCESS_EXITED', `ACP process exited (code=${code ?? 'none'}, signal=${signal ?? 'none'}, stderrBytes=${this.stderrBytes})`));
     });
     if (this.child.pid) recordProcess?.(this.child.pid, this.processGroup);
   }
 
   request(method: string, params: unknown, timeoutMs = REQUEST_TIMEOUT_MS): Promise<unknown> {
-    if (!this.child || this.child.killed || !this.child.stdin.writable) return Promise.reject(new Error('ACP process is not available'));
+    if (!this.child || this.child.killed || !this.child.stdin.writable) return Promise.reject(new AcpError('ACP_UNAVAILABLE', 'ACP process is not available'));
     const id = randomUUID();
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
+      // Prompt lifetime belongs to the Job. Handshake requests still have a deadline.
+      const timer = method === 'session/prompt' ? undefined : setTimeout(() => {
         this.pending.delete(id);
-        reject(new Error(`ACP ${method} timed out`));
+        reject(new AcpError('ACP_REQUEST_TIMEOUT', `ACP ${method} 超时（${timeoutMs} ms）`));
       }, timeoutMs);
-      timer.unref();
+      timer?.unref();
       this.pending.set(id, { method, resolve, reject, timer });
       this.write({ jsonrpc: '2.0', id, method, params });
     });
@@ -81,7 +83,7 @@ export class AcpStdioTransport {
       }
     }
     this.child = undefined;
-    this.failAll(new Error('ACP transport stopped'));
+    this.failAll(new AcpError('ACP_STOPPED', 'ACP transport stopped'));
   }
 
   private onStdout(chunk: Buffer): void {
@@ -138,11 +140,11 @@ export class AcpStdioTransport {
 
   private write(message: RpcMessage): void {
     try { this.child?.stdin.write(`${JSON.stringify(message)}\n`); }
-    catch { this.failAll(new Error('ACP request could not be written')); }
+    catch { this.failAll(new AcpError('ACP_WRITE_FAILED', 'ACP request could not be written')); }
   }
 
   private failProtocol(message: string): void {
-    this.failAll(new Error(message));
+    this.failAll(new AcpError('ACP_PROTOCOL_ERROR', message));
     this.signalTree('SIGTERM');
   }
 

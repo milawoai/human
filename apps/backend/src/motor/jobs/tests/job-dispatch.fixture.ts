@@ -16,7 +16,7 @@ export function deferred<T>() {
   const promise = new Promise<T>(r => { resolve = r; });
   return { promise, resolve };
 }
-export async function dispatchFixture(timeoutMs = 300_000, onChanged?: (job: JobSnapshot) => void | Promise<void>) {
+export async function dispatchFixture(timeoutMs?: number, onChanged?: (job: JobSnapshot) => void | Promise<void>) {
   const directory = mkdtempSync(join(tmpdir(), 'human-job-dispatch-'));
   const source = new DataSource({ type: 'better-sqlite3', database: join(directory, 'motor.db'), synchronize: false });
   await source.initialize();

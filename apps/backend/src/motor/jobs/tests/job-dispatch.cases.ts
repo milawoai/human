@@ -1,8 +1,37 @@
+import { mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { dispatchFixture, input, tick } from './job-dispatch.fixture';
 import { JobError } from '../jobs.errors';
 
 export async function runDispatchCases() {
+  const long = await dispatchFixture();
+  try {
+    const gate = long.gate();
+    long.registry.register('agent-delegation', { execute: async () => gate.promise });
+    mock.timers.enable({ apis: ['setTimeout'] });
+    const { job } = long.service.submit('scope', { ...input('long'), kind: 'agent-delegation',
+      spec: { ...input('long').spec, mode: 'read-only', agentId: 'codex' } });
+    await tick();
+    mock.timers.tick(900_000);
+    assert.equal(long.service.get('scope', job.jobId).state, 'running');
+    gate.resolve({ outcome: 'succeeded', report: 'long report' });
+    await long.dispatcher.waitForIdle();
+    assert.equal(long.service.get('scope', job.jobId).state, 'succeeded');
+  } finally { mock.timers.reset(); await long.close(); }
+  const limited = await dispatchFixture(1_000);
+  try {
+    limited.registry.register('agent-delegation', { execute: async (_, { signal }) =>
+      new Promise(resolve => signal.addEventListener('abort', () => resolve({ outcome: 'cancelled' }))) });
+    mock.timers.enable({ apis: ['setTimeout'] });
+    const { job } = limited.service.submit('scope', { ...input('limited'), kind: 'agent-delegation',
+      spec: { ...input('limited').spec, mode: 'read-only', agentId: 'codex' } });
+    await tick();
+    mock.timers.tick(1_001);
+    assert.equal(limited.service.get('scope', job.jobId).state, 'cancelling');
+    await limited.dispatcher.waitForIdle();
+    assert.equal(limited.service.get('scope', job.jobId).state, 'cancelled');
+  } finally { mock.timers.reset(); await limited.close(); }
+  console.log('PASS: ACP delegation survives 15 minutes by default and honors explicit Job budgets');
   const f = await dispatchFixture();
   try {
     const gate = f.gate();

@@ -1,3 +1,4 @@
+import { mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { realpathSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -20,12 +21,33 @@ export async function verifyGenericAcpClient(): Promise<void> {
     await client.start();
     const session = await client.newSession(cwd);
     assert.equal(session, 'fixture-session');
-    const result = await client.prompt(session, 'fixture prompt', new AbortController().signal);
+    mock.timers.enable({ apis: ['setTimeout'] });
+    const updates: string[] = [];
+    const pending = client.prompt(session, 'fixture prompt', new AbortController().signal,
+      message => updates.push(message), 120_000);
+    mock.timers.tick(900_000);
+    const result = await pending;
+    mock.timers.tick(900_000);
+    assert.equal(updates.length, 2, 'no reminder after completion');
+    assert.match(updates[0], /未收到新进度/);
+    assert.match(updates.at(-1)!, /生成报告/);
     assert.equal(result.cancelled, false);
     assert.equal(result.text, 'ACP probe passed.');
   } finally {
+    mock.timers.reset();
     await client.stop();
     await rm(cwd, { recursive: true, force: true });
+  }
+
+  const timeoutClient = new AcpClient(profile(['--delay-initialize']), os.tmpdir());
+  try {
+    mock.timers.enable({ apis: ['setTimeout'] });
+    const starting = timeoutClient.start();
+    mock.timers.tick(60_001);
+    await assert.rejects(starting, { code: 'ACP_REQUEST_TIMEOUT' });
+  } finally {
+    mock.timers.reset();
+    await timeoutClient.stop();
   }
 
   const cancelCwd = await mkdtemp(path.join(os.tmpdir(), 'human-acp-cancel-'));
@@ -103,7 +125,7 @@ export async function verifyAgentDelegationExecutor(): Promise<void> {
     progress: async update => { progress.push(update.message); } });
   assert.equal(outcome.outcome, 'succeeded');
   assert.equal(outcome.report, 'ACP probe passed.');
-  assert.deepEqual(progress, ['Claude Code 准备中', 'Claude Code 正在处理任务']);
+  assert.deepEqual(progress, ['Claude Code 准备中', 'Claude Code 正在处理任务', 'Claude Code 正在生成报告']);
   profiles.register({ ...fixtureProfile, id: 'codex', displayName: 'Codex',
     env: { ...fixtureProfile.env, MOCK_MODE: 'read-only' } });
   const codex = await executor.execute({ agentId: 'codex', mode: 'read-only', prompt: 'fixture prompt',
@@ -128,6 +150,15 @@ export async function verifyAgentDelegationExecutor(): Promise<void> {
   assert.equal(startupFailure.outcome, 'failed');
   assert.equal(startupFailure.error?.code, 'ACP_SESSION_NEW_FAILED');
   assert.match(startupFailure.error?.message ?? '', /fixture startup failed.*credential=\[REDACTED\]/);
+
+  const exited = new AcpAgentRegistry();
+  exited.register({ ...fixtureProfile, args: [fixture, '--exit-127'] });
+  const failure = await new AgentDelegationExecutor(new JobWorkspaceGrants(configPath), exited)
+    .execute({ agentId: 'claude-code', mode: 'read-only', prompt: 'fixture prompt',
+      workspaceId: 'fixture', cwd: '.' }, { jobId: 'exit-job', signal: new AbortController().signal,
+      progress: async () => undefined });
+  assert.equal(failure.error?.code, 'ACP_PROCESS_EXITED');
+  assert.match(failure.error?.message ?? '', /code=127/);
 
   const requestedFile = path.join(root, 'outside.txt');
   await writeFile(requestedFile, 'fixture external read');
