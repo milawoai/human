@@ -62,6 +62,15 @@ export function validateDependencies(list: ToolDependencySpec[] = []) {
     }
   }
 }
+function excludedRoot(dir: string): string {
+  try {
+    return fs.realpathSync(dir);
+  } catch {
+    // A restricted or absent root must not break probes in unrelated PATH entries.
+    return path.resolve(dir);
+  }
+}
+
 export function checkToolDependencies(
   list: ToolDependencySpec[] = [],
   excluded: string[] = [],
@@ -91,16 +100,23 @@ export function checkToolDependencies(
         } catch {
           continue;
         }
-        resolvedPath = fs.realpathSync(file);
+        const candidate = fs.realpathSync(file);
+        const stat = fs.statSync(candidate);
+        if (stat.isDirectory()) continue;
+        resolvedPath = candidate;
         if (
-          !fs.statSync(resolvedPath).isFile() ||
+          !stat.isFile() ||
           [
             os.tmpdir(),
             '/tmp',
             '/var/tmp',
             path.join(os.homedir(), '.ai_secretary/plugins'),
             ...excluded,
-          ].some((dir) => fs.existsSync(dir) && resolvedPath!.startsWith(fs.realpathSync(dir) + path.sep))
+          ].some(
+            (dir) =>
+              file.startsWith(path.resolve(dir) + path.sep) ||
+              candidate.startsWith(excludedRoot(dir) + path.sep),
+          )
         )
           return result('rejected');
         break;

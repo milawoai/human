@@ -40,6 +40,17 @@ async function smoke() {
     );
     assert.throws(register, /LIFECYCLE_SCRIPT/);
     fs.writeFileSync(manifest, originalManifest);
+    const detail = path.join(pkg, 'config/jq-items.json');
+    const originalDetail = fs.readFileSync(detail, 'utf8');
+    for (const healthCheck of [
+      { type: 'command' },
+      { type: 'http', command: 'mock' },
+      { type: 'command', command: 'mock' },
+    ]) {
+      fs.writeFileSync(detail, JSON.stringify({ ...JSON.parse(originalDetail), healthCheck }));
+      assert.throws(register, /INVALID_CONFIG/);
+    }
+    fs.writeFileSync(detail, originalDetail);
     const secret = path.join(pkg, 'unsafe.js');
     fs.writeFileSync(secret, 'const apiKey = "dummy"');
     assert.throws(register, /SECRET_LITERAL/);
@@ -90,6 +101,12 @@ async function smoke() {
     try {
       process.env.PATH = root;
       const fake = path.join(root, 'jq');
+      fs.mkdirSync(fake);
+      assert.equal(svc.checkDependencies(toolId)[0].status, 'missing');
+      process.env.PATH = [root, env].join(path.delimiter);
+      assert.equal(svc.checkDependencies(toolId)[0].status, 'ok');
+      process.env.PATH = root;
+      fs.rmdirSync(fake);
       fs.writeFileSync(fake, 'not a binary', { mode: 0o755 });
       assert.equal(svc.checkDependencies(toolId)[0].status, 'rejected');
       fs.unlinkSync(fake);
@@ -100,6 +117,24 @@ async function smoke() {
     assert.equal(svc.loadIndexStrict().tools[0].enabled, false);
     const [check] = svc.checkDependencies(toolId);
     assert.ok(check.ok, JSON.stringify(check));
+    const realpath = fs.realpathSync;
+    let denied = false;
+    try {
+      fs.realpathSync = Object.assign(
+        (file: fs.PathLike) => {
+          if (file === '/var/tmp') {
+            denied = true;
+            throw Object.assign(Error('Mock permission denial'), { code: 'EPERM' });
+          }
+          return realpath(file);
+        },
+        { native: realpath.native },
+      ) as typeof realpath;
+      assert.equal(svc.checkDependencies(toolId)[0].status, 'ok');
+      assert(denied);
+    } finally {
+      fs.realpathSync = realpath;
+    }
     svc.setToolEnabled(toolId, true);
     const core = Object.assign(Object.create(NeuralCoreService.prototype), {
       capabilities: new Map(),

@@ -60,7 +60,9 @@ export function preflight(dir: string, id: string, name?: string) {
     !Array.isArray(config.capabilities) ||
     !config.capabilities.length ||
     config.capabilities.some((c) => typeof c.name !== 'string' || !c.name) ||
-    config.lifecycle
+    config.lifecycle ||
+    config.healthCheck?.type === 'command' ||
+    config.healthCheck?.command !== undefined
   )
     throw Error('INVALID_CONFIG');
   validateDependencies(config.dependencies);
