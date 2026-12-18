@@ -1,0 +1,22 @@
+{
+  "INVALID_URL": "仅支持公开 http/https 链接，禁止访问本机或内网地址。请检查链接格式和登录信息。",
+  "SSRF_BLOCKED": "仅支持公开 http/https 链接，禁止访问本机或内网地址。",
+  "URL_CHECK_FAILED": "无法验证链接，请检查网址和网络连接后重试。",
+  "DEPENDENCY_MISSING": "缺少运行依赖，请先运行工具体检并按提示安装。",
+  "UPSTREAM_METADATA_INCOMPLETE": "来源未提供完整信息，请更换链接后重试。",
+  "OUTPUT_TOO_LARGE": "工具输出超过大小限制，请缩小输入范围。",
+  "OUTPUT_LIMIT": "工具输出超过大小限制，请缩小输入范围。",
+  "JOB_RESULT_TOO_LARGE": "结果超过存储上限，请缩小输入范围。",
+  "INVALID_OUTPUT": "工具返回的数据格式无效，请检查工具版本。",
+  "CONTRACT_VIOLATION": "工具返回的数据与声明不符。",
+  "INVALID_INPUT": "输入参数无效，请检查必填项和格式。",
+  "JOB_INVALID_INPUT": "任务参数无效，请检查输入内容。",
+  "TOOL_TIMEOUT": "工具执行超时，请稍后重试。",
+  "CANCELLED": "任务已取消。",
+  "EXECUTION_ERROR": "工具执行失败，请检查输入和工具配置。",
+  "JOB_EXECUTOR_UNAVAILABLE": "工具或计划任务不可用，请刷新工具并检查启用状态。",
+  "JOB_RESULT_NOT_READY": "任务尚未结束，请稍后获取结果。",
+  "JOB_NOT_FOUND": "未找到任务，请确认任务记录是否仍然存在。",
+  "JOB_QUEUE_FULL": "任务队列已满，请稍后再提交。",
+  "JOB_BUSY": "后台执行器正忙，请稍后再提交。"
+}

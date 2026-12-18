@@ -2,6 +2,7 @@
 import { computed, inject, onMounted, onUnmounted, ref } from 'vue'
 import type { IpcProxy } from '@renderer/plugin/ipc'
 import { groups, group, label, title, resourceStatus, waitReason, historyFilter, mergeQueuePage } from '@shared/jobQueue'
+import { planError } from '@shared/planError'
 import type { Snapshot, Job } from '@shared/jobQueue'
 
 const ipc = inject<IpcProxy>('ipc')!
@@ -74,7 +75,7 @@ const loading = ref(false)
 const result = ref<{
   report?: string
   evidence?: { path: string; startLine?: number; endLine?: number }[]
-  steps?: { stepId: string; playbackUrl?: string; outputs?: Record<string,unknown>; error?: {message:string} }[]
+  steps?: { stepId: string; playbackUrl?: string; outputs?: Record<string,unknown>; error?: {code?:string; message:string} }[]
 }>()
 const time = (t: number) => new Date(t).toLocaleString('zh-CN', {hour12:false})
 function select(id: string) {
@@ -280,7 +281,7 @@ async function act(action: 'cancel'|'continue'|'result'|'clear-fence') {
               </ul>
             </details>
             <template v-for="step in result.steps" :key="step.stepId">
-              <p v-if="step.error">{{ step.error.message }}</p>
+              <p v-if="step.error">{{ active.kind === 'execution-plan' ? planError(step.error.code ?? 'EXECUTION_ERROR') : step.error.message }}</p>
               <audio v-if="step.playbackUrl" controls :src="step.playbackUrl" @error="feedback='音频已过期或无法播放'" />
               <p v-else-if="step.outputs">{{ Object.values(step.outputs).join(' · ') }}</p>
             </template>

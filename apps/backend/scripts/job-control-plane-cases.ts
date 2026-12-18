@@ -719,6 +719,37 @@ async function verifyPluginManagement(
     const listed = await catalog();
     assert.equal(listed.description, '统计 JSON 列表');
     assert.equal(listed.inputMeta.text.label, 'JSON');
+
+    // Exercise the real owner HTTP envelopes consumed by the desktop IPC bridge.
+    const plans = f.baseUrl + '/runtime/plan-jobs';
+    const submit = async (key: string) => (await httpJson(plans, {
+      method: 'POST', headers, body: JSON.stringify({
+        schemaVersion: 1, idempotencyKey: key,
+        steps: [{ id: 'run', toolId: listed.toolId, version: listed.version, inputs: { text: { literal: 'mock' } } }],
+      }),
+    })).body;
+    const instance = registry.get(id)!;
+    const execute = instance.execute;
+    try {
+      instance.validate = () => 'INVALID_URL';
+      const rejected = await submit('s4-submit');
+      assert.equal(rejected.code, 'INVALID_URL');
+      assert.match(rejected.msg, /仅支持公开 http\/https 链接，禁止访问本机或内网地址/);
+      assert.equal(runs().length, 0);
+      delete instance.validate;
+      instance.execute = async () => ({ success: false, error: { code: 'SSRF_BLOCKED', message: 'private trace' } });
+      const accepted = await submit('s4-step');
+      assert(accepted.success);
+      const job = plans + '/' + accepted.data.jobId;
+      await waitUntil(async () => (await httpJson(job, { headers })).body.data.state === 'failed');
+      const result = (await httpJson(job + '/result', { headers })).body;
+      assert.equal(result.data.steps[0].error.code, 'SSRF_BLOCKED');
+      assert.match(result.data.steps[0].error.message, /禁止访问本机或内网地址/);
+      assert(!JSON.stringify(result).includes('private trace'));
+    } finally {
+      delete instance.validate;
+      instance.execute = execute;
+    }
     const before = disk();
     const busy = async () => {
       for (const action of ['disable', 'remove']) {

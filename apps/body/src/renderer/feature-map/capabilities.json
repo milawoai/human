@@ -710,8 +710,8 @@
       "id": "video-info",
       "title": "提取公开视频信息",
       "category": "任务与执行",
-      "implementation": "api_present",
-      "desktopExposure": "backend_only",
+      "implementation": "wired",
+      "desktopExposure": "limited",
       "priorityHint": "next",
       "runtimePrerequisites": [
         "backend",
@@ -730,17 +730,19 @@
           "packages/human-tools/yt-dlp-tool/README.md",
           "packages/human-tools/yt-dlp-tool/config/yt-dlp.json",
           "scripts/tool-plugin/yt-dlp.test.cjs",
-          "scripts/tool-plugin/s3-smoke.cjs"
+          "scripts/tool-plugin/s3-smoke.cjs",
+          "apps/body/src/renderer/src/pages/agent-panel/PlanJobPanel.vue",
+          "scripts/fixtures/plan-panel.electron.ts"
         ],
         "interfaces": [
           "http:GET /runtime/plan-jobs/tools",
           "http:POST /runtime/plan-jobs"
         ],
-        "expansion": "yt-dlp.video.info@1.0 已通过离线替身验证，真实站点及桌面表单待验收。"
+        "expansion": "yt-dlp.video.info@1.0 已通过离线替身验证，桌面标量表单已接入，真实站点待回测。"
       },
       "user": {
         "summary": "读取单个公开视频的标题、作者、时长和网页地址，不下载视频文件。",
-        "entry": "启用后可由托管后端的计划任务调用，桌面参数表单尚未接入。",
+        "entry": "安装 yt-dlp 并登记、启用工具后，在 Agent 测试 → 通用 Job 刷新工具，选择视频信息提取，填入链接并提交。",
         "limits": "只接受公开网络链接。链接会发往外部站点，请勿提交私密链接。时长未知时显示为 0。"
       }
     },
@@ -768,6 +770,7 @@
           "human-43t"
         ],
         "evidence": [
+          "scripts/fixtures/plan-panel.electron.ts",
           "apps/body/src/main/services/jobQueue/index.ts",
           "apps/body/src/renderer/src/components/job-queue/JobQueuePanel.vue",
           "apps/backend/src/motor/jobs/plan/plan-job.controller.ts",
@@ -786,10 +789,10 @@
           "event:motor.job.changed",
           "event:motor.job.settled"
         ],
-        "expansion": "后端已补齐计划取消与队列查询，桌面队列支持撤回和按能力取消；后端按能力声明加载标量工具。桌面通用参数表单尚未接入。"
+        "expansion": "后端已补齐计划取消与队列查询，桌面队列支持撤回和按能力取消；后端按能力声明加载标量工具。桌面按版本生成表单并展示标量结果。"
       },
       "user": {
-        "summary": "统计字符并生成报告，或提交语音合成任务，按任务号查询和播放。",
+        "summary": "统计字符并生成报告、合成并播放语音，或为已启用的工具填写文本和数字参数并查看结果。",
         "entry": "托盘或 Live2D 右键 → 后台任务。试点提交仍在 Agent 测试 → 通用 Job。",
         "limits": "语音合成需要启用 qwen3-mlx。与回复播报使用同一引擎时，任务等待引擎空闲再执行。音频缓存可能失效。"
       }

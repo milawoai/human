@@ -1,3 +1,4 @@
+import { planPanelFixture } from './plan-panel.electron'
 import { app, BrowserWindow, ipcMain } from 'electron'
 import { join } from 'node:path'
 import { writeFileSync } from 'node:fs'
@@ -40,6 +41,7 @@ app.whenReady().then(async () => {
   app.dock?.hide()
   try {
     // Dynamic import ensures electron-store uses the isolated userData path.
+    const panel = planPanelFixture()
     let retentionAction: any
     let historyAction: unknown
     const theme = await import('../../apps/body/src/main/services/theme')
@@ -63,6 +65,7 @@ app.whenReady().then(async () => {
         if (channel === 'sense-getAgentDelegationResult' && args[0] === 'legacy') {
           return { success: true, data: { report: '架构分析结论', evidence: [{ path: 'apps/backend/src/main.ts', startLine: 10, endLine: 25 }] } }
         }
+        if (channel === 'agent-requestPlanJob') return panel.request(args[0], args[1])
         if (channel === 'jobQueue-clearFence' && args[0] === 'fenced') {
           return { success: true, data: { jobId: 'fenced', clearedResourceKeys: ['agent:claude'] } }
         }
@@ -140,6 +143,10 @@ app.whenReady().then(async () => {
       if (id === 'harbor') writeFileSync('/private/tmp/human-s6-harbor.png', (await queue.webContents.capturePage()).toPNG())
       console.log('THEME_SYNC_PASS=' + JSON.stringify({ id, scale, pages: snapshots.length }))
     }
+    const agent = windows[pages.findIndex(([page]) => page === 'agent-panel')]
+    agent.setSize(540, 700)
+    await panel.verify(agent)
+    writeFileSync('/private/tmp/human-plan-dark.png', (await agent.webContents.capturePage()).toPNG())
     const spatialOverride = await windows[1].webContents.insertCSS(':root { --human-space-page: 48px !important; }')
     assert.equal((await read(windows[1], '.queue')).padding, '48px')
     await windows[1].webContents.removeInsertedCSS(spatialOverride)
@@ -147,6 +154,9 @@ app.whenReady().then(async () => {
     theme.set({ id: 'paper-white', fontScale: 1.25 })
     windows[1].setSize(640, 640)
     await sleep(350)
+    await panel.verifyLayout(agent)
+    writeFileSync('/private/tmp/human-plan-light.png', (await agent.webContents.capturePage()).toPNG())
+    console.log('THEME_PLAN_PANEL_PASS=scalar, numeric, report, speech, errors, dark and large light')
     const layout = await windows[1].webContents.executeJavaScript(`(() => {
       const root = document.querySelector('.queue'), card = document.querySelector('.queue aside');
       return { padding: getComputedStyle(card).paddingTop, radius: getComputedStyle(card).borderTopLeftRadius,

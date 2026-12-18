@@ -11,6 +11,13 @@ export class StepFailure extends Error {
   constructor(readonly code: string, message: string) { super(message); }
 }
 
+// Never forward provider diagnostics into HTTP replies or persisted plan steps.
+const messages: Record<string, string> = require('@human/contracts/plan-errors.json');
+function toolFailure(raw: unknown, fallback: 'INVALID_INPUT' | 'EXECUTION_ERROR') {
+  const code = typeof raw === 'string' && /^[A-Z0-9_]{1,64}$/.test(raw) ? raw : fallback;
+  return new StepFailure(code, Object.hasOwn(messages, code) ? messages[code] : messages[fallback]);
+}
+
 export interface PlanToolCapabilities {
   cancellableInFlight?: boolean;
   resumable?: boolean;
@@ -194,10 +201,10 @@ export function registeredPlanToolsSource(registry: ToolRegistry, executor: Tool
           try {
             code = instance.validate(cap.name, values);
           } catch {
-            throw new StepFailure('INVALID_INPUT', '工具参数无效');
+            throw toolFailure(undefined, 'INVALID_INPUT');
           }
           if (code !== undefined) {
-            throw new StepFailure(typeof code === 'string' && /^[A-Z0-9_]{1,64}$/.test(code) ? code : 'INVALID_INPUT', '工具参数无效');
+            throw toolFailure(code, 'INVALID_INPUT');
           }
         },
         async run(values, jobId, key, signal, resourceLeases, stepId) {
@@ -210,11 +217,10 @@ export function registeredPlanToolsSource(registry: ToolRegistry, executor: Tool
               stepId,
             })
             .catch(() => {
-              throw new StepFailure('EXECUTION_ERROR', '工具调用失败');
+              throw toolFailure(undefined, 'EXECUTION_ERROR');
             });
           if (!result.success) {
-            const code = result.error?.code ?? '';
-            throw new StepFailure(/^[A-Z0-9_]{1,64}$/.test(code) ? code : 'EXECUTION_ERROR', '工具调用失败');
+            throw toolFailure(result.error?.code, 'EXECUTION_ERROR');
           }
           const data = result.data as Record<string, unknown>;
           return Object.fromEntries(
