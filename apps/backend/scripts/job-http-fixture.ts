@@ -1,4 +1,11 @@
 import 'reflect-metadata';
+import { pluginFixture } from './job-plugin-fixture';
+import { ToolManagementController } from '../src/brain/tool-config/tool-management.controller';
+import { ToolConfigService } from '../src/brain/tool-config/tool-config.service';
+import { MotorToolRunnerService } from '../src/motor/motor-tool-runner/motor-tool-runner.service';
+import { MotorResourcesModule } from '../src/motor/resources/motor-resources.module';
+import { MotorResourcePool } from '../src/motor/resources/resource-pool.service';
+import { RuntimeModule } from '../src/runtime/runtime.module';
 import { Module } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { DataSource } from 'typeorm';
@@ -16,7 +23,7 @@ import { registerForegroundFixture } from './job-front-fixture';
 @Module({}) class TestDatabase {}
 @Module({}) class TestRoot {}
 
-export async function jobHttpFixture(real = false, persistedDirectory?: string) {
+export async function jobHttpFixture(real = false, persistedDirectory?: string, withPlugin = false) {
   const directory = persistedDirectory ?? realpathSync(mkdtempSync(join(tmpdir(), 'human-job-http-')));
   const workspace = join(directory, 'workspace'); mkdirSync(workspace, { recursive: true });
   if (!existsSync(join(workspace, 'public.txt'))) writeFileSync(join(workspace, 'public.txt'), 'Public workspace fixture. No secrets.\n');
@@ -33,9 +40,26 @@ export async function jobHttpFixture(real = false, persistedDirectory?: string) 
   try {
     await source.initialize();
     const llm = await fixtureJobLlm();
-    app = await NestFactory.create({ module: TestRoot, imports: [
+    let plugin: ReturnType<typeof pluginFixture> | undefined;
+    const pluginProviders = withPlugin ? [
+      { provide: ToolConfigService, inject: [MotorResourcePool], useFactory(pool: MotorResourcePool) {
+        plugin = pluginFixture(directory, pool);
+        return plugin.config;
+      } },
+      { provide: MotorToolRunnerService, inject: [ToolConfigService], useFactory() {
+        // Expose management operations without starting a second full actor during Nest bootstrap.
+        const { motor } = plugin!;
+        return {
+          isToolLoaded: motor.isToolLoaded.bind(motor),
+          loadSingleTool: (id: string) => motor.loadSingleTool(id),
+          unloadSingleTool: (id: string) => motor.unloadSingleTool(id),
+        };
+      } },
+    ] : [];
+    app = await NestFactory.create({ module: TestRoot, controllers: withPlugin ? [ToolManagementController] : [], imports: [
+      ...(withPlugin ? [RuntimeModule, MotorResourcesModule] : []),
       { module: TestDatabase, global: true, providers: [{ provide: DataSource, useValue: source }], exports: [DataSource] }, JobsModule,
-    ], providers: [PiWorkspaceWorkerService, ...(real ? [LlmService, ModelConfigService, ProviderAuthService] : [
+    ], providers: [...pluginProviders, PiWorkspaceWorkerService, ...(real ? [LlmService, ModelConfigService, ProviderAuthService] : [
       { provide: LlmService, useValue: llm }, { provide: ProviderAuthService, useValue: { resolveApiKey: async () => undefined } },
     ])] }, { logger: false, abortOnError: false });
     await app.listen(0, '127.0.0.1');
@@ -47,7 +71,7 @@ export async function jobHttpFixture(real = false, persistedDirectory?: string) 
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       return response.json() as Promise<any>;
     };
-    return { app, directory, workspace, alternateWorkspace, source, trigger, baseUrl, requests: llm.requests, release: llm.release,
+    return { app, plugin, directory, workspace, alternateWorkspace, source, trigger, baseUrl, requests: llm.requests, release: llm.release,
       async close() {
         try { await app!.close(); } finally {
           if (source.isInitialized) await source.destroy();

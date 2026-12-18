@@ -56,6 +56,11 @@ export interface ExtendedToolContext extends ToolContext {
 
 @Injectable()
 export class ToolExecutor {
+  // Explicit resource claims can omit instance:<id>. Keep the provider alive until execute settles.
+  private readonly executing = new Map<string, number>();
+
+  hasInFlight(id: string) { return this.executing.has(id); }
+
   inspectInstance(id: string) {
     return this.pool.inspect('instance:' + id);
   }
@@ -229,9 +234,16 @@ export class ToolExecutor {
         startTime = Date.now();
         check();
         signal?.addEventListener('abort', markStopping, { once: true });
-        result = await tool.execute(capability, params, {
-          ...pluginContext, publicBaseUrl: extendedContext.publicBaseUrl ?? this.publicBaseUrl,
-        });
+        this.executing.set(toolId, (this.executing.get(toolId) ?? 0) + 1);
+        try {
+          result = await tool.execute(capability, params, {
+            ...pluginContext, publicBaseUrl: extendedContext.publicBaseUrl ?? this.publicBaseUrl,
+          });
+        } finally {
+          const remaining = this.executing.get(toolId)! - 1;
+          if (remaining) this.executing.set(toolId, remaining);
+          else this.executing.delete(toolId);
+        }
       } finally {
         signal?.removeEventListener('abort', markStopping);
         // Borrowed leases are released by the plan runner after its own execution settles.

@@ -47,7 +47,9 @@ export interface ToolInterface {
 }
 
 /** 工具能力定义 */
+export type { ToolCapabilityJobMeta } from './tool-job';
 export interface ToolCapability {
+  job?: import('./tool-job').ToolCapabilityJobMeta;
   resources?: readonly ResourceRequirement[];
   /** 能力名称，如 "tts.speak" */
   name: string;

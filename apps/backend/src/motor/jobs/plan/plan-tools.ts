@@ -1,3 +1,5 @@
+import { Logger } from '@nestjs/common';
+import { validJobMeta } from '../../motor-tool-runner/core/tool-job';
 import type { ResourceLease, ResourceRequirement } from '../../resources/resource.types';
 import type { ToolExecutor } from '../../motor-tool-runner/core/tool-executor';
 import type { ToolRegistry } from '../../motor-tool-runner/core/tool-registry';
@@ -32,6 +34,8 @@ export interface PlanTool {
   toolId: string;
   version: string;
   name: string;
+  description?: string;
+  inputMeta?: Record<string, { label?: string; description?: string; placeholder?: string }>;
   inputs: Fields;
   outputs: Fields;
   timeoutMs?: number;
@@ -60,15 +64,28 @@ export class PlanTools {
   include(source: () => PlanTool[]) {
     const entry = () => source();
     this.sources.add(entry);
-    try { this.list(); }
+    try { this.collect(entry); }
     catch (error) { this.sources.delete(entry); throw error; }
     return () => this.sources.delete(entry);
   }
 
-  list() {
-    const tools = [...this.sources].flatMap(source => source());
-    const ids = new Set(tools.map(tool => JSON.stringify([tool.toolId, tool.version])));
-    if (ids.size !== tools.length) throw new StepFailure('JOB_EXECUTOR_UNAVAILABLE', '后台工具标识冲突');
+  list() { return this.collect(); }
+
+  private collect(adding?: () => PlanTool[]) {
+    const ids = new Set<string>();
+    const tools: PlanTool[] = [];
+    for (const source of this.sources) {
+      for (const tool of source()) {
+        const key = JSON.stringify([tool.toolId, tool.version]);
+        if (ids.has(key)) {
+          if (source === adding) throw new StepFailure('JOB_EXECUTOR_UNAVAILABLE', '后台工具标识冲突');
+          Logger.warn('跳过重复的后台工具 ' + key, 'PlanTools');
+          continue;
+        }
+        ids.add(key);
+        tools.push(tool);
+      }
+    }
     return tools;
   }
 
@@ -115,4 +132,91 @@ export function ttsSource(registry: ToolRegistry, executor: ToolExecutor): PlanT
       return { artifactKind: 'audio', path: url.slice(origin.length), format: 'wav' };
     },
   }];
+}
+
+function scalarFields(schema: unknown, meta?: NonNullable<PlanTool['inputMeta']>): Fields | undefined {
+  if (!schema || typeof schema !== 'object' || Array.isArray(schema)) return;
+  const fields: Fields = Object.create(null);
+  for (const [key, spec] of Object.entries(schema)) {
+    if (
+      !spec ||
+      !['string', 'number'].includes(spec.type) ||
+      (meta && spec.required !== undefined && spec.required !== true)
+    )
+      return;
+    fields[key] = spec.type;
+    if (meta) {
+      const hints = Object.fromEntries(
+        ['label', 'description', 'placeholder']
+          .filter((k) => typeof spec[k] === 'string')
+          .map((k) => [k, spec[k]]),
+      );
+      if (Object.keys(hints).length) meta[key] = hints;
+    }
+  }
+  return { ...fields };
+}
+
+export function registeredPlanToolsSource(registry: ToolRegistry, executor: ToolExecutor): PlanTool[] {
+  const tools: PlanTool[] = [];
+  for (const instance of registry.getAllInstances()) {
+    if (!['ready', 'running'].includes(instance.status)) continue;
+    const { id, name, capabilities } = instance.descriptor;
+    for (const cap of capabilities) {
+      const job = cap.job;
+      const toolId = id + '.' + cap.name;
+      if (toolId === 'qwen3-mlx.tts.synthesize' || !job || job.enabled === false) continue;
+      const inputMeta: NonNullable<PlanTool['inputMeta']> = Object.create(null);
+      const inputs = scalarFields(cap.parametersSchema === undefined ? {} : cap.parametersSchema, inputMeta);
+      const outputs = scalarFields(cap.returnsSchema);
+      if (!validJobMeta(job) || !inputs || !outputs || !Object.keys(outputs).length) {
+        Logger.warn('后台工具声明或标量字段无效，跳过 ' + toolId, 'PlanTools');
+        continue;
+      }
+      tools.push({
+        toolId,
+        version: job.version,
+        providerInstanceId: id,
+        resources: cap.resources,
+        name: name + ' · ' + (cap.description || cap.name),
+        description: cap.description,
+        inputs,
+        outputs,
+        ...(Object.keys(inputMeta).length && { inputMeta: { ...inputMeta } }),
+        timeoutMs: job.timeoutMs ?? 60000,
+        capabilities: {
+          cancellableInFlight: job.cancellableInFlight === true,
+          survivesHost: job.survivesHost === true,
+        },
+        async run(values, jobId, key, signal, resourceLeases, stepId) {
+          const result = await executor
+            .execute(id, cap.name, values, {
+              sessionId: jobId,
+              toolCallId: key,
+              signal,
+              resourceLeases,
+              stepId,
+            })
+            .catch(() => {
+              throw new StepFailure('EXECUTION_ERROR', '工具调用失败');
+            });
+          if (!result.success) {
+            const code = result.error?.code ?? '';
+            throw new StepFailure(/^[A-Z0-9_]{1,64}$/.test(code) ? code : 'EXECUTION_ERROR', '工具调用失败');
+          }
+          const data = result.data as Record<string, unknown>;
+          return Object.fromEntries(
+            Object.entries(outputs).map(([field, type]) => {
+              const value = data && Object.hasOwn(data, field) ? data[field] : undefined;
+              if (type === 'number' ? !Number.isFinite(value) : typeof value !== 'string') {
+                throw new StepFailure('CONTRACT_VIOLATION', '工具返回字段无效');
+              }
+              return [field, value as PlanValue];
+            }),
+          );
+        },
+      });
+    }
+  }
+  return tools;
 }

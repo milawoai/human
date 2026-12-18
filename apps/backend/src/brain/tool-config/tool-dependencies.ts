@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { promisify } from 'node:util';
+import { execFile, spawnSync } from 'node:child_process';
 import type { ToolDependencySpec, ToolDependencyCheckResult } from './tool-config.types';
 
 const probes = new Map([
@@ -76,70 +77,87 @@ export function checkToolDependencies(
   excluded: string[] = [],
 ): ToolDependencyCheckResult[] {
   validateDependencies(list);
-  return list.map((d) => {
-    const { id, command, minVersion, required = true } = d;
-    let resolvedPath: string | undefined, detectedVersion: string | undefined;
-    const result = (status: ToolDependencyCheckResult['status'], message: string = status) => ({
-      status,
-      message,
-      id,
-      command,
-      required,
-      minVersion,
-      resolvedPath,
-      detectedVersion,
-      ok: status === 'ok',
-      hintCommands: d.commands?.[process.platform],
-    });
-    try {
-      for (const root of (process.env.PATH ?? '').split(path.delimiter)) {
-        if (!path.isAbsolute(root)) continue;
-        const file = path.join(root, command + (process.platform === 'win32' ? '.exe' : ''));
-        try {
-          fs.accessSync(file, fs.constants.X_OK);
-        } catch {
-          continue;
-        }
-        const candidate = fs.realpathSync(file);
-        const stat = fs.statSync(candidate);
-        if (stat.isDirectory()) continue;
-        resolvedPath = candidate;
-        if (
-          !stat.isFile() ||
-          [
-            os.tmpdir(),
-            '/tmp',
-            '/var/tmp',
-            path.join(os.homedir(), '.ai_secretary/plugins'),
-            ...excluded,
-          ].some(
-            (dir) =>
-              file.startsWith(path.resolve(dir) + path.sep) ||
-              candidate.startsWith(excludedRoot(dir) + path.sep),
-          )
-        )
-          return result('rejected');
-        break;
+  return list.map((d) => checkOne(d, excluded, false));
+}
+
+export async function checkToolDependenciesAsync(list: ToolDependencySpec[] = [], excluded: string[] = []) {
+  validateDependencies(list);
+  const results: ToolDependencyCheckResult[] = [];
+  for (const d of list) results.push(await checkOne(d, excluded, true));
+  return results;
+}
+
+function checkOne(d: ToolDependencySpec, excluded: string[], asyncProbe: false): ToolDependencyCheckResult;
+function checkOne(
+  d: ToolDependencySpec,
+  excluded: string[],
+  asyncProbe: true,
+): ToolDependencyCheckResult | Promise<ToolDependencyCheckResult>;
+function checkOne(d: ToolDependencySpec, excluded: string[], asyncProbe: boolean) {
+  const { id, command, minVersion, required = true } = d;
+  let resolvedPath: string | undefined, detectedVersion: string | undefined;
+  const result = (status: ToolDependencyCheckResult['status'], message: string = status): ToolDependencyCheckResult => ({
+    status,
+    message,
+    id,
+    command,
+    required,
+    minVersion,
+    resolvedPath,
+    detectedVersion,
+    ok: status === 'ok',
+    hintCommands: d.commands?.[process.platform],
+  });
+  try {
+    for (const root of (process.env.PATH ?? '').split(path.delimiter)) {
+      if (!path.isAbsolute(root)) continue;
+      const file = path.join(root, command + (process.platform === 'win32' ? '.exe' : ''));
+      try {
+        fs.accessSync(file, fs.constants.X_OK);
+      } catch {
+        continue;
       }
-      if (!resolvedPath) return result('missing');
-      if (d.versionArgs?.length !== 1 || probes.get(command) !== d.versionArgs[0])
-        return result('unverified_probe');
-      const probe = spawnSync(resolvedPath, d.versionArgs, {
-        shell: false,
-        timeout: 5000,
-        maxBuffer: 8192,
-        encoding: 'utf8',
-        killSignal: 'SIGKILL',
-      });
-      if (probe.error || probe.status !== 0) return result('error');
-      detectedVersion = probe.stdout.match(/\d+(?:\.\d+)+/)?.[0];
+      const candidate = fs.realpathSync(file);
+      const stat = fs.statSync(candidate);
+      if (stat.isDirectory()) continue;
+      resolvedPath = candidate;
+      if (
+        !stat.isFile() ||
+        [os.tmpdir(), '/tmp', '/var/tmp', path.join(os.homedir(), '.ai_secretary/plugins'), ...excluded].some(
+          (dir) =>
+            file.startsWith(path.resolve(dir) + path.sep) ||
+            candidate.startsWith(excludedRoot(dir) + path.sep),
+        )
+      )
+        return result('rejected');
+      break;
+    }
+    if (!resolvedPath) return result('missing');
+    if (d.versionArgs?.length !== 1 || probes.get(command) !== d.versionArgs[0])
+      return result('unverified_probe');
+    const options = {
+      shell: false,
+      timeout: 5000,
+      maxBuffer: 8192,
+      encoding: 'utf8',
+      killSignal: 'SIGKILL',
+    } as const;
+    const parse = (stdout: string) => {
+      detectedVersion = stdout.match(/\d+(?:\.\d+)+/)?.[0];
       if (!detectedVersion) return result('error');
       if (minVersion && belowMinimum(detectedVersion, minVersion)) return result('outdated');
       return result('ok');
-    } catch (e) {
-      return result('error', String(e));
-    }
-  });
+    };
+    if (asyncProbe)
+      return promisify(execFile)(resolvedPath, d.versionArgs, options).then(
+        ({ stdout }) => parse(stdout),
+        () => result('error'),
+      );
+    const probe = spawnSync(resolvedPath, d.versionArgs, options);
+    return probe.error || probe.status !== 0 ? result('error') : parse(probe.stdout);
+  } catch (e) {
+    return result('error', String(e));
+  }
 }
 
 function belowMinimum(actual: string, minimum: string) {

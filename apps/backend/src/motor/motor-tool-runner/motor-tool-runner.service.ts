@@ -134,9 +134,8 @@ export class MotorToolRunnerService implements OnModuleInit, OnModuleDestroy, In
     this.logger.log(`工具已注册: ${tool.descriptor.id}`);
   }
 
-  /**
-   * 注销工具
-   */
+  isToolLoaded(toolId: string) { return this.registry.has(toolId); }
+
   async loadSingleTool(toolId: string) {
     if (!this.toolConfigService) throw Error('TOOL_CONFIG_UNAVAILABLE');
     if (!toolId) throw Error('INVALID_TOOL_ID');
@@ -144,13 +143,20 @@ export class MotorToolRunnerService implements OnModuleInit, OnModuleDestroy, In
     const [tool] = await this.toolConfigService.reload(this.builtinProviders, toolId);
     if (!tool || tool.descriptor.id !== toolId) throw Error('TOOL_UNAVAILABLE');
     if (this.registry.get(toolId)) throw Error('TOOL_ALREADY_LOADED');
-    await this.registerTool(tool);
-    return tool;
+    try {
+      await this.registerTool(tool);
+      return tool;
+    } catch (error) {
+      if (this.registry.get(toolId) === tool) await this.unregisterTool(toolId);
+      throw error;
+    }
   }
 
   async unloadSingleTool(toolId: string) {
     const state = this.executor.inspectInstance(toolId);
-    if (state.activeCount || state.drainingCount || state.fenced) throw Error('TOOL_BUSY');
+    if (state.activeCount || state.drainingCount || state.fenced || this.executor.hasInFlight(toolId)) {
+      throw Error('TOOL_BUSY');
+    }
     const tool = this.registry.get(toolId);
     if (tool) tool.status = 'stopped';
     await this.unregisterTool(toolId);

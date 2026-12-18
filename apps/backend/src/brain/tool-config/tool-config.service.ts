@@ -40,7 +40,8 @@ import {
 } from '@/motor/motor-tool-runner/core/plugin-resolver';
 import { randomUUID } from 'node:crypto';
 import { assertToolId, preflight } from './tool-package-preflight';
-import { checkToolDependencies } from './tool-dependencies';
+import type { MotorToolRunnerService } from '../../motor/motor-tool-runner/motor-tool-runner.service';
+import { checkToolDependencies, checkToolDependenciesAsync } from './tool-dependencies';
 
 @Injectable()
 export class ToolConfigService {
@@ -317,6 +318,14 @@ export class ToolConfigService {
     }
   }
   private write<T>(action: (index: ToolIndex) => T): T {
+    const release = this.acquireLock(40);
+    try {
+      return action(this.loadIndexStrict());
+    } finally {
+      release();
+    }
+  }
+  private acquireLock(retries: number) {
     const dir = path.join(this.toolsDir, 'tools');
     fs.mkdirSync(dir, { recursive: true });
     if (fs.lstatSync(dir).isSymbolicLink()) throw Error('PATH_ESCAPE');
@@ -328,16 +337,14 @@ export class ToolConfigService {
         break;
       } catch (e) {
         if (e.code !== 'EEXIST') throw e;
-        if (i >= 40) throw Error('TOOL_INDEX_LOCKED: 检查写入进程和陈旧锁 ' + lock);
+        if (i >= retries) throw Error('TOOL_INDEX_LOCKED: 检查写入进程和陈旧锁 ' + lock);
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
       }
     }
-    try {
-      return action(this.loadIndexStrict());
-    } finally {
+    return () => {
       fs.closeSync(fd);
       fs.unlinkSync(lock);
-    }
+    };
   }
   private commit(index: ToolIndex) {
     index.lastUpdated = Date.now();
@@ -400,45 +407,127 @@ export class ToolConfigService {
     if (!config || config.id !== id) throw Error('INVALID_CONFIG');
     return { item, config, file };
   }
-  private probe(config: ToolConfig) {
+  private excludedRoots(config: ToolConfig) {
     const dir = config.providerModule && this.resolver.packageDir(config.providerModule, config);
     if (config.providerModule && !dir) throw Error('PACKAGE_NOT_FOUND');
-    return checkToolDependencies(config.dependencies, [...this.resolver.roots, ...(dir ? [dir] : [])]);
+    return [...this.resolver.roots, ...(dir ? [dir] : [])];
   }
   checkDependencies(id: string) {
-    return this.probe(this.detail(this.loadIndexStrict(), id).config);
+    const { config } = this.detail(this.loadIndexStrict(), id);
+    return checkToolDependencies(config.dependencies, this.excludedRoots(config));
   }
   setToolEnabled(id: string, enabled: boolean) {
+    const before = enabled ? this.detail(this.loadIndexStrict(), id).config : undefined;
+    if (before) {
+      const checks = checkToolDependencies(before.dependencies, this.excludedRoots(before));
+      if (checks.some((c) => c.required && !c.ok))
+        throw Error('DEPENDENCY_MISSING ' + JSON.stringify(checks));
+    }
     return this.write((index) => {
       const { item, config } = this.detail(index, id);
-      if (enabled) {
-        const checks = this.probe(config);
-        if (checks.some((c) => c.required && !c.ok))
-          throw Error('DEPENDENCY_MISSING ' + JSON.stringify(checks));
-      }
+      if (before && JSON.stringify(config) !== JSON.stringify(before)) throw Error('TOOL_CONFIG_CHANGED');
       item.enabled = enabled;
       this.commit(index);
       return item;
     });
   }
-  unregisterTool(id: string) {
-    if (['pi-coding-tools', 'system-session-tools', 'example-hello'].includes(id))
+
+  private assertRemovable(id: string, config?: ToolConfig) {
+    if (
+      ['pi-coding-tools', 'system-session-tools', 'example-hello'].includes(id) ||
+      config?.origin === 'core'
+    )
       throw Error('CORE_TOOL_PROTECTED');
-    return this.write((index) => {
-      const { config, file, item } = this.detail(index, id);
-      if (config.origin === 'core') throw Error('CORE_TOOL_PROTECTED');
-      assertWithinDir(path.join(this.toolsDir, 'tools'), file);
-      index.tools.splice(index.tools.indexOf(item), 1);
+  }
+
+  private removeDetail(index: ToolIndex, item: ToolIndexItem, file: string) {
+    assertWithinDir(path.join(this.toolsDir, 'tools'), file);
+    const pos = index.tools.indexOf(item);
+    index.tools.splice(pos, 1);
+    this.commit(index);
+    try {
+      fs.unlinkSync(file);
+    } catch (error) {
+      index.tools.splice(pos, 0, item);
       this.commit(index);
-      try {
-        fs.unlinkSync(file);
-      } catch (e) {
-        index.tools.push(item);
-        this.commit(index);
-        throw e;
-      }
+      throw error;
+    }
+  }
+
+  unregisterTool(id: string) {
+    this.assertRemovable(id);
+    return this.write((index) => {
+      const { config, item, file } = this.detail(index, id);
+      this.assertRemovable(id, config);
+      this.removeDetail(index, item, file);
       return true;
     });
+  }
+
+  async manageTool(id: string, action: 'enable' | 'disable' | 'remove', runner: MotorToolRunnerService) {
+    // Never hold the cross-process lock while waiting on a dependency process.
+    const before = this.detail(this.loadIndexStrict(), id);
+    const snapshot = JSON.stringify(before);
+    if (action === 'enable') {
+      const checks = await checkToolDependenciesAsync(
+        before.config.dependencies,
+        this.excludedRoots(before.config),
+      );
+      if (checks.some((c) => c.required && !c.ok)) throw Error('DEPENDENCY_MISSING');
+    }
+    // Fail fast on contention: another HTTP request may need this event loop to release the lock.
+    const release = this.acquireLock(0);
+    try {
+      const index = this.loadIndexStrict();
+      const current = this.detail(index, id);
+      if (JSON.stringify(current) !== snapshot) throw Error('TOOL_CONFIG_CHANGED');
+      const { item, config, file } = current;
+      const loaded = runner.isToolLoaded(id);
+      if (action === 'enable') {
+        if (!item.enabled) {
+          item.enabled = true;
+          this.commit(index);
+        }
+        if (!loaded) {
+          try {
+            await runner.loadSingleTool(id);
+          } catch (error) {
+            item.enabled = false;
+            this.commit(index);
+            throw error;
+          }
+        }
+      } else {
+        if (action === 'remove') this.assertRemovable(id, config);
+        await runner.unloadSingleTool(id);
+        try {
+          if (action === 'remove') this.removeDetail(index, item, file);
+          else {
+            item.enabled = false;
+            this.commit(index);
+          }
+        } catch (error) {
+          if (loaded) {
+            try {
+              await runner.loadSingleTool(id);
+            } catch {
+              // If the provider itself can no longer start, converge on disabled when storage recovers.
+              const persisted = this.loadIndexStrict();
+              const entry = persisted.tools.find(tool => tool.id === id);
+              if (entry?.enabled) {
+                entry.enabled = false;
+                this.commit(persisted);
+              }
+              throw Error('TOOL_RESTORE_FAILED');
+            }
+          }
+          throw error;
+        }
+      }
+      return { id, enabled: action === 'enable', removed: action === 'remove' };
+    } finally {
+      release();
+    }
   }
   removeTool(id: string) {
     return this.unregisterTool(id);
@@ -468,6 +557,7 @@ export class ToolConfigService {
       name: cap.name,
       description: cap.description,
       resources: cap.resources,
+      job: cap.job,
       parametersSchema: cap.parameters as Record<string, unknown>,
       returnsSchema: cap.returns as Record<string, unknown>,
     }));

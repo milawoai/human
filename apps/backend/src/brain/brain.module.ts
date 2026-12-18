@@ -1,4 +1,6 @@
-import { PlanTools, ttsSource } from '../motor/jobs/plan/plan-tools';
+import { RuntimeModule } from '../runtime/runtime.module';
+import { ToolManagementController } from './tool-config/tool-management.controller';
+import { PlanTools, registeredPlanToolsSource, ttsSource } from '../motor/jobs/plan/plan-tools';
 import { ToolRegistry } from '../motor/motor-tool-runner/core/tool-registry';
 import { ToolExecutor } from '../motor/motor-tool-runner/core/tool-executor';
 /**
@@ -37,14 +39,16 @@ import { BrainConversationService } from './conversation/brain-conversation.serv
 
 @Global()
 @Module({
-  imports: [NeuralModule, BrainLanguageCenterModule, MemoryModule, MotorToolRunnerModule, JobsModule],
+  controllers: [ToolManagementController],
+  imports: [RuntimeModule, NeuralModule, BrainLanguageCenterModule, MemoryModule, MotorToolRunnerModule, JobsModule],
   providers: [
     {
       provide: 'TTS_PLAN_SOURCE',
       inject: [PlanTools, ToolRegistry, ToolExecutor],
       useFactory(tools: PlanTools, registry: ToolRegistry, executor: ToolExecutor) {
         const dispose = tools.include(() => ttsSource(registry, executor));
-        return { onModuleDestroy: dispose };
+        const removeRegistered = tools.include(() => registeredPlanToolsSource(registry, executor));
+        return { onModuleDestroy() { removeRegistered(); dispose(); } };
       },
     },
     PiWorkspaceWorkerService,

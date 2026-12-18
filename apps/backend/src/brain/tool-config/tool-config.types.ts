@@ -37,6 +37,8 @@ export interface ToolLifecycleCommands {
 export interface ToolParameterSchema {
   type: 'string' | 'number' | 'boolean' | 'array' | 'object';
   required?: boolean;
+  label?: string;
+  placeholder?: string;
   default?: unknown;
   description?: string;
   enum?: Array<string | number>;
@@ -47,7 +49,9 @@ export interface ToolParameterSchema {
 }
 
 /** 工具能力配置 */
+export type { ToolCapabilityJobMeta } from '../../motor/motor-tool-runner/core/tool-job';
 export interface ToolCapabilityConfig {
+  job?: import('../../motor/motor-tool-runner/core/tool-job').ToolCapabilityJobMeta;
   resources?: readonly ResourceRequirement[];
   name: string;
   description?: string;

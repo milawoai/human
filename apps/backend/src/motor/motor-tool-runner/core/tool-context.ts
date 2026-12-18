@@ -6,6 +6,7 @@
 
 /** 执行上下文 */
 export interface ToolContext {
+  signal?: AbortSignal;
   /** 会话 ID */
   sessionId: string;
   /** 关联 ID（用于 request/response 链路追踪） */

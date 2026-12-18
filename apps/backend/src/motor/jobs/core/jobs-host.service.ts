@@ -216,7 +216,9 @@ export class JobsHostService implements OnModuleInit, OnApplicationBootstrap, Be
   }
   listPlanTools() {
     this.checkPlanAccess();
-    return this.planTools.list().map(({ toolId, version, name, inputs }) => ({ toolId, version, name, inputs }));
+    return this.planTools.list().map(({ toolId, version, name, inputs, description, inputMeta }) => ({
+      toolId, version, name, inputs, ...(description && { description }), ...(inputMeta && { inputMeta }),
+    }));
   }
   submitPlan(request: unknown) {
     this.checkPlanAccess();

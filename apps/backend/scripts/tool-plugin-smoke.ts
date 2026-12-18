@@ -50,6 +50,18 @@ async function smoke() {
       fs.writeFileSync(detail, JSON.stringify({ ...JSON.parse(originalDetail), healthCheck }));
       assert.throws(register, /INVALID_CONFIG/);
     }
+    for (const invalid of [
+      { enabled: 'true' },
+      { version: 2 },
+      { timeoutMs: -1 },
+      { cancellableInFlight: 1 },
+      { survivesHost: 'yes' },
+    ]) {
+      const config = JSON.parse(originalDetail);
+      Object.assign(config.capabilities[1].job, invalid);
+      fs.writeFileSync(detail, JSON.stringify(config));
+      assert.throws(register, /INVALID_CONFIG/);
+    }
     fs.writeFileSync(detail, originalDetail);
     const secret = path.join(pkg, 'unsafe.js');
     fs.writeFileSync(secret, 'const apiKey = "dummy"');

@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import { ToolManagementController } from '../src/brain/tool-config/tool-management.controller';
+import { registeredPlanToolsSource } from '../src/motor/jobs/plan/plan-tools';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -362,7 +365,7 @@ export async function verifyPlanTimeoutAndResourceQueue() {
   process.env.HUMAN_JOB_TIMEOUT_GRACE_MS = '50';
   process.env.HUMAN_ENABLE_PLAN_JOBS = '1';
 
-  const f = await jobHttpFixture();
+  const f = await jobHttpFixture(false, undefined, true);
   const socket = io(`${f.baseUrl}/neural`, { transports: ['websocket'], autoConnect: false });
   const events: JobEvent[] = [];
   const waitSocket = (name: string) => new Promise<void>((resolve, reject) => {
@@ -377,6 +380,7 @@ export async function verifyPlanTimeoutAndResourceQueue() {
     const authHeaders = { 'x-human-owner-token': token, 'content-type': 'application/json' };
     const host = f.app.get(JobsHostService);
 
+    await verifyPluginManagement(f, authHeaders);
     socket.on('message', msg => events.push(msg));
     const connected = waitSocket('connect'); socket.connect(); await connected;
     const registered = waitSocket('registered');
@@ -640,4 +644,142 @@ export async function verifyPlanTimeoutAndResourceQueue() {
     if (prevPlan === undefined) delete process.env.HUMAN_ENABLE_PLAN_JOBS; else process.env.HUMAN_ENABLE_PLAN_JOBS = prevPlan;
   }
   console.log('Job control plane timeout/resource queue: PASS');
+}
+
+async function verifyPluginManagement(
+  f: Awaited<ReturnType<typeof jobHttpFixture>>,
+  headers: Record<string, string>,
+) {
+  const { config, id, registry, motor, pool, executor, index, runs } = f.plugin!;
+  const host = f.app.get(JobsHostService);
+  const dispose = host.planTools.include(() => registeredPlanToolsSource(registry, executor));
+  const url = f.baseUrl + '/runtime/tools/' + id + '/';
+  const post = async (action: string) => (await httpJson(url + action, { method: 'POST', headers })).body;
+  const catalog = async () =>
+    (await httpJson(f.baseUrl + '/runtime/plan-jobs/tools', { headers })).body.data.find(
+      (tool: any) => tool.toolId === id + '.items.json',
+    );
+  const disk = () => fs.readFileSync(index, 'utf8');
+  const active = () => config.loadIndexStrict().tools.find((t) => t.id === id)?.enabled;
+  let release!: () => void;
+  await motor.registerTool({
+    descriptor: {
+      id: 'parallel',
+      config: {},
+      type: 'builtin',
+      name: 'parallel',
+      version: '1',
+      capabilities: [{ name: 'wait', resources: [{ key: 'parallel:custom' }] }],
+    },
+    status: 'idle',
+    async execute() {
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return { success: true };
+    },
+  });
+  const other = registry.get('parallel');
+  const pending = executor.execute('parallel', 'wait', {}, { sessionId: 'other' });
+  const abort = new AbortController();
+  try {
+    await waitUntil(() => !!release);
+    const original = disk();
+    const controller = f.app.get(ToolManagementController);
+    await assert.rejects(controller.enable({ headers, socket: { remoteAddress: '192.0.2.1' } } as any, id), {
+      status: 401,
+    });
+    for (const action of ['enable', 'disable', 'remove']) {
+      for (const auth of [
+        {},
+        { 'x-human-owner-token': 'bad' },
+        { ...headers, origin: 'https://invalid.example' },
+      ]) {
+        assert.equal(
+          (await httpJson(url + action, { method: 'POST', headers: auth as HeadersInit })).status,
+          401,
+        );
+      }
+    }
+    assert.equal(disk(), original);
+    assert.equal(await catalog(), undefined);
+    const load = motor.loadSingleTool;
+    try {
+      motor.loadSingleTool = async () => {
+        throw Error('TOOL_UNAVAILABLE');
+      };
+      assert.equal((await post('enable')).code, 'TOOL_UNAVAILABLE');
+      assert.equal(active(), false);
+      assert(!registry.has(id));
+    } finally {
+      motor.loadSingleTool = load;
+    }
+    assert((await post('enable')).success);
+    assert.equal(active(), true);
+    const listed = await catalog();
+    assert.equal(listed.description, '统计 JSON 列表');
+    assert.equal(listed.inputMeta.text.label, 'JSON');
+    const before = disk();
+    const busy = async () => {
+      for (const action of ['disable', 'remove']) {
+        assert.equal((await post(action)).code, 'TOOL_BUSY');
+        assert.equal(disk(), before);
+        assert(registry.has(id));
+      }
+    };
+    const running = executor.execute(
+      id,
+      'items.json',
+      { text: 'hold' },
+      { sessionId: 'jq', signal: abort.signal },
+    );
+    await waitUntil(() => runs().length === 1);
+    await busy();
+    abort.abort();
+    await running;
+    const key = 'instance:' + id;
+    const grant = pool.tryAcquireAll([{ key }], { class: 'background', ownerId: 'held', label: 'held' });
+    assert(grant.ok);
+    pool.markDraining(grant.leases[0]);
+    await busy();
+    pool.release(grant.leases[0]);
+    pool.installFence('fixture-fence', key, 'external');
+    await busy();
+    pool.clearFence('fixture-fence');
+    const rename = fs.renameSync;
+    try {
+      fs.renameSync = (from, to) => {
+        if (to === index) throw Error('MOCK_IO');
+        rename(from, to);
+      };
+      for (const action of ['disable', 'remove']) {
+        assert.equal((await post(action)).code, 'TOOL_UPDATE_FAILED');
+        assert.equal(disk(), before);
+        assert(await catalog());
+      }
+    } finally {
+      fs.renameSync = rename;
+    }
+    assert((await post('disable')).success);
+    assert.equal(active(), false);
+    assert(!registry.has(id));
+    assert.equal(await catalog(), undefined);
+    assert((await post('enable')).success);
+    assert((await post('remove')).success);
+    assert.equal(active(), undefined);
+    assert(!registry.has(id));
+    assert.equal(await catalog(), undefined);
+    assert.equal(registry.get('parallel'), other);
+    assert.equal(pool.inspect('parallel:custom').activeCount, 1);
+    await assert.rejects(motor.unloadSingleTool('parallel'), /TOOL_BUSY/);
+    console.log(
+      'PASS: owner-only tool HTTP, plan catalog, busy/drain/fence, rollback, other running tool preserved',
+    );
+  } finally {
+    abort.abort();
+    release?.();
+    dispose();
+    assert((await pending).success);
+    await motor.unloadSingleTool('parallel');
+  }
 }

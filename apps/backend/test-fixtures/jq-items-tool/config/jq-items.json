@@ -10,9 +10,45 @@
       "id": "jq",
       "kind": "binary",
       "command": "jq",
-      "versionArgs": ["--version"],
-      "commands": { "darwin": { "install": "brew install jq" } }
+      "versionArgs": [
+        "--version"
+      ],
+      "commands": {
+        "darwin": {
+          "install": "brew install jq"
+        }
+      }
     }
   ],
-  "capabilities": [{ "name": "items.count" }]
+  "capabilities": [
+    {
+      "name": "items.count"
+    },
+    {
+      "name": "items.json",
+      "description": "统计 JSON 列表",
+      "job": {
+        "enabled": true,
+        "version": "1",
+        "cancellableInFlight": true,
+        "timeoutMs": 3000
+      },
+      "parameters": {
+        "text": {
+          "type": "string",
+          "required": true,
+          "label": "JSON",
+          "placeholder": "[1,2]"
+        }
+      },
+      "returns": {
+        "count": {
+          "type": "number"
+        },
+        "note": {
+          "type": "string"
+        }
+      }
+    }
+  ]
 }

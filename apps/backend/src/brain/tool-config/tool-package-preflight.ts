@@ -1,3 +1,4 @@
+import { validJobMeta } from '../../motor/motor-tool-runner/core/tool-job';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
@@ -59,7 +60,9 @@ export function preflight(dir: string, id: string, name?: string) {
     typeof config.version !== 'string' ||
     !Array.isArray(config.capabilities) ||
     !config.capabilities.length ||
-    config.capabilities.some((c) => typeof c.name !== 'string' || !c.name) ||
+    config.capabilities.some(
+      (c) => !c || typeof c.name !== 'string' || !c.name || (c.job !== undefined && !validJobMeta(c.job)),
+    ) ||
     config.lifecycle ||
     config.healthCheck?.type === 'command' ||
     config.healthCheck?.command !== undefined
