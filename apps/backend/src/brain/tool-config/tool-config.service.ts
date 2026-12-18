@@ -41,7 +41,7 @@ import {
 import { randomUUID } from 'node:crypto';
 import { assertToolId, preflight } from './tool-package-preflight';
 import type { MotorToolRunnerService } from '../../motor/motor-tool-runner/motor-tool-runner.service';
-import { checkToolDependencies, checkToolDependenciesAsync } from './tool-dependencies';
+import { dependencyFailure, checkToolDependencies, checkToolDependenciesAsync } from './tool-dependencies';
 
 @Injectable()
 export class ToolConfigService {
@@ -420,8 +420,8 @@ export class ToolConfigService {
     const before = enabled ? this.detail(this.loadIndexStrict(), id).config : undefined;
     if (before) {
       const checks = checkToolDependencies(before.dependencies, this.excludedRoots(before));
-      if (checks.some((c) => c.required && !c.ok))
-        throw Error('DEPENDENCY_MISSING ' + JSON.stringify(checks));
+      const failure = dependencyFailure(checks);
+      if (failure) throw Error(failure + ' ' + JSON.stringify(checks));
     }
     return this.write((index) => {
       const { item, config } = this.detail(index, id);
@@ -473,7 +473,8 @@ export class ToolConfigService {
         before.config.dependencies,
         this.excludedRoots(before.config),
       );
-      if (checks.some((c) => c.required && !c.ok)) throw Error('DEPENDENCY_MISSING');
+      const failure = dependencyFailure(checks);
+      if (failure) throw Error(failure);
     }
     // Fail fast on contention: another HTTP request may need this event loop to release the lock.
     const release = this.acquireLock(0);

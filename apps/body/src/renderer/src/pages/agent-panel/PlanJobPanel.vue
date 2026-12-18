@@ -95,7 +95,7 @@ const labels: Record<string, string> = {
 }
 const stepLabels: Record<string, string> = { run: '执行工具', speech: '合成语音', count: '统计字符数', report: '生成报告' }
 
-async function perform(action: 'submit' | 'status' | 'result') {
+async function perform(action: 'submit' | 'status' | 'result', restoring = false) {
   if (busy.value || (action === 'submit' ? loading.value || !!validation.value : !id.value)) return
   busy.value = true
   error.value = ''
@@ -107,6 +107,15 @@ async function perform(action: 'submit' | 'status' | 'result') {
     } : id.value
     const response = await ipc.agent.requestPlanJob(action, request)
     if (!response.success) {
+      if (response.code === 'JOB_NOT_FOUND') {
+        const staleId = id.value
+        id.value = ''
+        status.value = undefined
+        try {
+          if (localStorage.getItem(storageKey) === staleId) localStorage.removeItem(storageKey)
+        } catch { /* Storage may be unavailable. */ }
+        if (restoring) return
+      }
       error.value = planError(response.code)
       return
     }
@@ -137,7 +146,7 @@ async function perform(action: 'submit' | 'status' | 'result') {
 onMounted(() => {
   void discover()
   try { id.value = localStorage.getItem(storageKey) ?? '' } catch { return }
-  if (id.value) void perform('status')
+  if (id.value) void perform('status', true)
 })
 </script>
 
@@ -154,7 +163,7 @@ onMounted(() => {
         <button type="button" :disabled="busy || loading" @click="discover">刷新工具</button>
       </div>
       <p v-if="discoveryError">{{ discoveryError }}</p>
-      <p v-else-if="!loading && !tools.length">暂无其他可用工具，启用后请刷新工具。</p>
+      <small v-else-if="!loading">刷新只读取运行中的工具。若通过命令行更改了启用状态，请先重启托管后端，再刷新。</small>
       <template v-if="generic">
         <p v-if="generic.description">{{ generic.description }}</p>
         <div v-for="({ key, type, meta }, index) in fields" :key="selection + key" class="plan-field">

@@ -25,6 +25,7 @@ export function planPanelFixture() {
       if (reject) return { success: false, code: reject, msg: 'private trace' }
       return { success: true, data: { jobId: 'task-' + submissions.length, state: 'accepted' } }
     }
+    if (action === 'status' && body === 'stale-task') return { success: false, code: 'JOB_NOT_FOUND' }
     if (action === 'status') return { success: true, data: { state: 'running' } }
     if (action === 'result') {
       const stepId = submissions.at(-1).steps.at(-1).id
@@ -65,7 +66,10 @@ export function planPanelFixture() {
       })()`)
       await wait("document.querySelector('form.plan-panel select')?.disabled === false")
     }
+    await js("localStorage.setItem('human:agent:plan-job', 'stale-task')")
     await fill('.agent-panel > label select', 'plan', 'change')
+    await wait("!localStorage.getItem('human:agent:plan-job') && document.body.innerText.includes('重启托管后端')")
+    assert(!await js("document.body.innerText.includes('JOB_NOT_FOUND')"))
     await wait("document.querySelector('.plan-panel select')?.options.length === 5")
     await fill('#plan-text','你好')
     await click('提交任务')

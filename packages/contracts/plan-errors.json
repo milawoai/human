@@ -1,6 +1,7 @@
 {
   "INVALID_URL": "仅支持公开 http/https 链接，禁止访问本机或内网地址。请检查链接格式和登录信息。",
   "SSRF_BLOCKED": "仅支持公开 http/https 链接，禁止访问本机或内网地址。",
+  "PROXY_REQUIRED": "域名解析为虚拟地址，请检查系统 HTTPS 代理或切换到真实 DNS 后重试。",
   "URL_CHECK_FAILED": "无法验证链接，请检查网址和网络连接后重试。",
   "DEPENDENCY_MISSING": "缺少运行依赖，请先运行工具体检并按提示安装。",
   "UPSTREAM_METADATA_INCOMPLETE": "来源未提供完整信息，请更换链接后重试。",

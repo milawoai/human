@@ -14,7 +14,7 @@ function validateInput(capability: string, params: Record<string, unknown>) {
   return validate(params.url);
 }
 async function extract(url: URL, signal: AbortSignal) {
-  await inspectRedirects(url, signal);
+  const proxy = await inspectRedirects(url, signal);
   const raw = await runCli(
     'yt-dlp',
     [
@@ -29,6 +29,8 @@ async function extract(url: URL, signal: AbortSignal) {
     signal,
     hints[process.platform] ?? '请参考 yt-dlp 官方安装说明',
     2 * 1024 * 1024,
+    64 * 1024,
+    proxy ? { ...process.env, https_proxy: proxy, HTTPS_PROXY: proxy, no_proxy: '', NO_PROXY: '' } : undefined,
   );
   let info;
   try {

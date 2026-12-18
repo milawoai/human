@@ -93,6 +93,15 @@ async function smoke() {
         'unverified_probe',
       );
       assert.equal(calls, 0);
+      for (const [probe, message] of [
+        [{ error: { code: 'ETIMEDOUT' } }, /5 秒/],
+        [{ status: 2 }, /退出码：2/],
+        [{ status: 0, stdout: 'unknown' }, /识别版本号/],
+      ] as const) {
+        cp.spawnSync = () => probe;
+        assert.match(svc.checkDependencies(toolId)[0].message, message);
+        assert.throws(() => svc.setToolEnabled(toolId, true), /DEPENDENCY_CHECK_FAILED/);
+      }
     } finally {
       cp.spawnSync = original;
     }

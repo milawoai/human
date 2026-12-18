@@ -129,7 +129,7 @@ function checkOne(d: ToolDependencySpec, excluded: string[], asyncProbe: boolean
             candidate.startsWith(excludedRoot(dir) + path.sep),
         )
       )
-        return result('rejected');
+        return result('rejected', '程序不在受信任的路径中或不是普通文件');
       break;
     }
     if (!resolvedPath) {
@@ -137,7 +137,7 @@ function checkOne(d: ToolDependencySpec, excluded: string[], asyncProbe: boolean
       return result('missing', `未找到程序 ${command}，请手动安装${install ? '：' + install : ''}`);
     }
     if (d.versionArgs?.length !== 1 || probes.get(command) !== d.versionArgs[0])
-      return result('unverified_probe');
+      return result('unverified_probe', '版本探测参数未获信任');
     const options = {
       shell: false,
       timeout: 5000,
@@ -147,17 +147,27 @@ function checkOne(d: ToolDependencySpec, excluded: string[], asyncProbe: boolean
     } as const;
     const parse = (stdout: string) => {
       detectedVersion = stdout.match(/\d+(?:\.\d+)+/)?.[0];
-      if (!detectedVersion) return result('error');
-      if (minVersion && belowMinimum(detectedVersion, minVersion)) return result('outdated');
+      if (!detectedVersion) return result('error', '无法从标准输出识别版本号');
+      if (minVersion && belowMinimum(detectedVersion, minVersion)) return result('outdated', '版本低于要求的 ' + minVersion);
       return result('ok');
+    };
+    const failure = (code?: string | number | null, signal?: string | null, killed?: boolean) => {
+      if (code === 'ENOBUFS' || code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER')
+        return result('error', '版本探测输出超过 8192 字节');
+      if (code === 'ETIMEDOUT' || killed)
+        return result('error', '版本探测超过 5 秒，请稍后重新体检');
+      if (signal) return result('error', '版本探测被信号终止：' + signal);
+      return result('error', typeof code === 'number' ? '版本探测退出码：' + code : '版本探测启动失败：' + (code ?? '未知'));
     };
     if (asyncProbe)
       return promisify(execFile)(resolvedPath, d.versionArgs, options).then(
         ({ stdout }) => parse(stdout),
-        () => result('error'),
+        (err) => failure(err.code, err.signal, err.killed),
       );
     const probe = spawnSync(resolvedPath, d.versionArgs, options);
-    return probe.error || probe.status !== 0 ? result('error') : parse(probe.stdout);
+    return probe.error || probe.status !== 0
+      ? failure((probe.error as NodeJS.ErrnoException | undefined)?.code ?? probe.status, probe.signal)
+      : parse(probe.stdout);
   } catch (e) {
     return result('error', String(e));
   }
@@ -171,4 +181,10 @@ function belowMinimum(actual: string, minimum: string) {
     if (delta !== 0n) return delta < 0n;
   }
   return false;
+}
+
+export function dependencyFailure(checks: ToolDependencyCheckResult[]) {
+  const failed = checks.filter((check) => check.required && !check.ok);
+  if (!failed.length) return;
+  return failed.every((check) => check.status === 'missing') ? 'DEPENDENCY_MISSING' : 'DEPENDENCY_CHECK_FAILED';
 }

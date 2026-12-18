@@ -66,6 +66,14 @@ try {
     );
   }
 } catch (e) {
-  console.error(e.message);
+  const reasons = new Map([
+    ['LIFECYCLE_SCRIPT', '禁止安装或构建生命周期脚本，请移除后重试。'],
+    ['PATH_ESCAPE', '插件路径越界或包含符号链接，请检查入口及包内文件。'],
+    ['INVALID_PACKAGE', '插件包名或入口无效，请检查 package.json 和构建产物。'],
+    ['INVALID_CONFIG', '工具配置缺少必要字段或包含不允许的声明。'],
+    ['SECRET_LITERAL', '包内疑似包含明文凭据，请移除后重试。'],
+  ]);
+  const reason = reasons.get(e.message);
+  console.error(reason ? e.message + ' · ' + reason : e.message);
   process.exitCode = 1;
 }

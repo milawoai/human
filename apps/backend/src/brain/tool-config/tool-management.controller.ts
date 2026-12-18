@@ -44,6 +44,7 @@ export class ToolManagementController {
         'TOOL_NOT_FOUND',
         'CORE_TOOL_PROTECTED',
         'DEPENDENCY_MISSING',
+        'DEPENDENCY_CHECK_FAILED',
         'TOOL_CONFIG_CHANGED',
         'TOOL_INDEX_CORRUPTED',
         'TOOL_INDEX_LOCKED',
@@ -55,7 +56,9 @@ export class ToolManagementController {
       return {
         success: false,
         code,
-        msg: code === 'TOOL_BUSY' ? '工具仍被占用，请稍后重试' : '工具状态更新失败',
+        msg: code === 'DEPENDENCY_CHECK_FAILED' ? '依赖体检未通过，请运行 doctor 查看原因'
+          : code === 'DEPENDENCY_MISSING' ? '缺少运行依赖，请运行 doctor 查看安装提示'
+          : code === 'TOOL_BUSY' ? '工具仍被占用，请稍后重试' : '工具状态更新失败',
       };
     }
   }

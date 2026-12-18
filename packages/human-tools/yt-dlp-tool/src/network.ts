@@ -1,7 +1,13 @@
 import { lookup } from 'node:dns/promises';
 import { BlockList, isIP } from 'node:net';
-import { Agent, fetch } from 'undici';
+import { systemProxy } from './system-proxy';
+import { Agent, ProxyAgent, fetch } from 'undici';
 import { Failure } from './cli';
+
+const synthetic = new BlockList();
+synthetic.addSubnet('198.18.0.0', 15);
+synthetic.addSubnet('2001:2::', 48, 'ipv6');
+const videoHosts = new Set(['www.youtube.com', 'youtube.com', 'youtu.be', 'www.bilibili.com', 'bilibili.com', 'b23.tv']);
 
 const restricted = new BlockList();
 for (const cidr of [
@@ -26,6 +32,7 @@ for (const cidr of [
 // Only global IPv6 unicast. This excludes mapped IPv4, loopback, ULA and link-local.
 const globalV6 = new BlockList();
 globalV6.addSubnet('2000::', 3, 'ipv6');
+restricted.addSubnet('2001:2::', 48, 'ipv6');
 restricted.addSubnet('2001::', 32, 'ipv6');
 restricted.addSubnet('2001:db8::', 32, 'ipv6');
 restricted.addSubnet('2002::', 16, 'ipv6');
@@ -81,18 +88,30 @@ async function resolvePublic(url: URL, signal: AbortSignal) {
   signal.throwIfAborted();
   const addresses = await abortable(lookup(hostOf(url), { all: true }), signal);
   if (!addresses.length) blocked();
+  // Never dial a synthetic address. CONNECT by audited name via a system
+  // proxy only when the entire DNS answer is synthetic. Reject mixed answers.
+  if (url.protocol === 'https:' && !url.port && videoHosts.has(url.hostname) &&
+      addresses.every(({ address, family }) => synthetic.check(address, family === 6 ? 'ipv6' : 'ipv4'))) {
+    const proxy = await systemProxy(signal);
+    if (!proxy) throw new Failure('PROXY_REQUIRED', '虚拟 DNS 地址需要受信任的本机 HTTPS 代理');
+    return { addresses, proxy };
+  }
   for (const entry of addresses) checkAddress(entry.address);
-  return addresses;
+  return { addresses, proxy: undefined };
 }
 
 export async function inspectRedirects(original: URL, parent: AbortSignal) {
   let current = original;
+  let originalProxy: string | undefined;
   for (let hop = 0; hop <= 5; hop++) {
     const signal = AbortSignal.any([parent, AbortSignal.timeout(5000)]);
     try {
-      const addresses = await resolvePublic(current, signal);
+      const { addresses, proxy } = await resolvePublic(current, signal);
+      if (hop === 0) originalProxy = proxy;
+      // The CLI starts at the original URL and follows redirects itself.
+      if (proxy !== originalProxy || (proxy && !videoHosts.has(current.hostname))) blocked();
       // Preserve hostname, TLS verification and SNI, without a second DNS query for HEAD.
-      const dispatcher = new Agent({
+      const dispatcher = proxy ? new ProxyAgent(proxy) : new Agent({
         connect: {
           lookup(_host, options, callback) {
             if (options.all) callback(null, addresses);
@@ -108,7 +127,7 @@ export async function inspectRedirects(original: URL, parent: AbortSignal) {
           response.status >= 400 ||
           response.status === 304
         )
-          return;
+          return originalProxy;
         const location = response.headers.get('location');
         if (!location || hop === 5 || unsafe.test(location)) blocked();
         current = validate(new URL(location, current).href);

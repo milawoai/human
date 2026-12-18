@@ -16,11 +16,16 @@ export function runCli(
   install: string,
   stdoutLimit = 64 * 1024,
   stderrLimit = 64 * 1024,
+  env: NodeJS.ProcessEnv = process.env,
 ): Promise<string> {
   const cancelled = () => new Failure('CANCELLED', '操作已取消');
   if (signal?.aborted) return Promise.reject(cancelled());
   return new Promise((resolve, reject) => {
-    const child = spawn(bin, args, { shell: false, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(bin, args, {
+      shell: false,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env,
+    });
     const chunks: Buffer[] = [];
     let stdout = 0,
       stderr = 0;

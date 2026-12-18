@@ -16,6 +16,7 @@ fs.writeFileSync(
   `#!${process.execPath}
 const fs=require('node:fs');
 const mode=process.env.MOCK_MODE;
+if (mode==='proxy' && process.env.https_proxy!=='http://127.0.0.1:12345') process.exit(2);
 fs.writeFileSync(${JSON.stringify(trace)} ,JSON.stringify(process.argv.slice(2)));
 if(mode==='wait'||mode==='stubborn'){
   process.on('SIGTERM',()=>{fs.writeFileSync(${JSON.stringify(base + '/term')},'term');if(mode==='wait')setTimeout(()=>process.exit(0),120)});
@@ -57,7 +58,7 @@ beforeEach(() => {
     assert.equal(options.method, 'HEAD');
     assert.equal(options.redirect, 'manual');
     assert(options.signal instanceof AbortSignal);
-    assert(options.dispatcher instanceof undici.Agent);
+    assert(options.dispatcher instanceof (process.env.MOCK_MODE === 'proxy' ? undici.ProxyAgent : undici.Agent));
     calls.push(url.href);
     const [status = 200, location] = headers.shift() ?? [];
     return { status, headers: new Headers(location ? { location } : {}) };
@@ -255,4 +256,35 @@ test('single hop has a 5s deadline and only a public answer can be pinned', asyn
     assert.deepEqual(addresses, [{ address: '8.8.8.8', family: 4 }]);
   });
   assert(!fs.existsSync(trace));
+});
+
+test('synthetic DNS requires a local system proxy and an exact approved HTTPS host on every hop', async (t) => {
+  const system = require(path.join(pkg, 'dist/system-proxy'));
+  const settings = '  HTTPSEnable : 1\n  HTTPSProxy : 127.0.0.1\n  HTTPSPort : 12345';
+  assert.equal(system.localProxy(settings), 'http://127.0.0.1:12345');
+  for (const bad of ['127.0.0.1.evil', '10.0.0.1', 'localhost'])
+    assert.equal(system.localProxy(settings.replace('127.0.0.1', bad)), undefined);
+  assert.equal(system.localProxy(settings.replace('12345', '65536')), undefined);
+  assert.equal(system.localProxy(settings.replace('Enable : 1', 'Enable : 0')), undefined);
+  const host = 'www.bilibili.com';
+  const url = 'https://' + host + '/video/test';
+  const fake = ['198.18.2.219', '2001:2::2a8'];
+  answers[host] = fake;
+  answers['www.bilibili.com.example'] = fake;
+  t.mock.method(system, 'systemProxy', async () => undefined);
+  assert.equal((await execute(url)).error.code, 'PROXY_REQUIRED');
+  system.systemProxy.mock.mockImplementation(async () => system.localProxy(settings));
+  for (const unsafe of ['http://' + host, 'https://' + host + ':444', 'https://198.18.2.219',
+    'https://[2001:2::2a8]', 'https://www.bilibili.com.example']) {
+    assert.equal((await execute(unsafe)).error.code, 'SSRF_BLOCKED');
+  }
+  answers[host] = [...fake, '10.0.0.1'];
+  assert.equal((await execute(url)).error.code, 'SSRF_BLOCKED');
+  assert.equal(calls.length, 0);
+  answers[host] = fake;
+  process.env.MOCK_MODE = 'proxy';
+  headers.push([302, 'https://127.0.0.1/']);
+  assert.equal((await execute(url)).error.code, 'SSRF_BLOCKED');
+  assert(!fs.existsSync(trace));
+  assert.equal((await execute(url)).success, true);
 });

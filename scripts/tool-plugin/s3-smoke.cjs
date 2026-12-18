@@ -35,7 +35,7 @@ try {
   const pkg = JSON.parse(fs.readFileSync(file));
   pkg.scripts.postinstall = 'untrusted-script-not-present';
   fs.writeFileSync(file, JSON.stringify(pkg));
-  assert.match(cli(1, 'preflight', bad, '--tool', 'example-cli').stderr, /LIFECYCLE_SCRIPT/);
+  assert.match(cli(1, 'preflight', bad, '--tool', 'example-cli').stderr, /LIFECYCLE_SCRIPT.*生命周期脚本/);
   console.log('A1 PASS', rejection.findings);
   cli(0, 'preflight', 'packages/human-tools/yt-dlp-tool', '--tool', 'yt-dlp');
   const entry = JSON.parse(
