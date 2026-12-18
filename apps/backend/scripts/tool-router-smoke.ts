@@ -783,6 +783,7 @@ async function main() {
     const dummyGateway: any = {
       register: () => {},
       registerToolCapabilities: () => {},
+      unregisterToolCapabilities: () => {},
       emit: async () => {},
       publishToolStart: () => {},
       publishToolResult: () => {},

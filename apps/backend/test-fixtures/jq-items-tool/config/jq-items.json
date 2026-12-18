@@ -1,0 +1,18 @@
+{
+  "id": "jq-items",
+  "name": "Count items",
+  "type": "builtin",
+  "version": "1.0.0",
+  "enabled": true,
+  "providerModule": "human-fixture-jq-items",
+  "dependencies": [
+    {
+      "id": "jq",
+      "kind": "binary",
+      "command": "jq",
+      "versionArgs": ["--version"],
+      "commands": { "darwin": { "install": "brew install jq" } }
+    }
+  ],
+  "capabilities": [{ "name": "items.count" }]
+}

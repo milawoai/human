@@ -316,7 +316,7 @@
       "user": {
         "summary": "应用可发现已注册的工具，并按统一接口调用。",
         "entry": "桌面 TTS 桥、Agent 测试及内部健康检查",
-        "limits": "现有桥用于语音、测试和健康探测。后端另有插件安装、重载、状态和事件接口，未找到图形管理入口。工具级停用是否已接通需按实际配置写入路径核实。"
+        "limits": "现有桥用于语音、测试和健康探测。后端另有插件安装、重载、状态和事件接口，未找到图形管理入口。命令行停用写入磁盘，重启后端后生效。"
       }
     },
     {
@@ -550,15 +550,18 @@
       "runtimePrerequisites": [
         "backend"
       ],
-      "availableNow": false,
+      "availableNow": true,
       "pilot": false,
-      "verification": "static_review",
+      "verification": "existing_test_evidence",
       "knownIssues": [],
       "maintainer": {
         "tracking": [
-          "human-0rs"
+          "human-0rs",
+          "human-1tr"
         ],
         "evidence": [
+          "scripts/tool-plugin.mjs",
+          "apps/backend/scripts/tool-plugin-smoke.ts",
           "apps/backend/src/motor/motor-tool-runner/core/tool-descriptor.ts"
         ],
         "interfaces": [
@@ -568,9 +571,9 @@
         "expansion": "扩展范围待确认"
       },
       "user": {
-        "summary": "后端有工具插件维护接口。",
-        "entry": "暂无图形入口",
-        "limits": "安装、重载和启停的实际使用范围需分别验证。"
+        "summary": "开发者可以预检、登记、体检、启停和移除工具包。",
+        "entry": "在工程根目录运行 node scripts/tool-plugin.mjs preflight <包目录> --tool <工具 ID>。",
+        "limits": "需要工程依赖和已准备好的插件包。首次登记默认禁用，启用前需自行审查代码并准备依赖。配置写入后重启后端生效。"
       }
     },
     {

@@ -137,7 +137,27 @@ export class MotorToolRunnerService implements OnModuleInit, OnModuleDestroy, In
   /**
    * 注销工具
    */
+  async loadSingleTool(toolId: string) {
+    if (!this.toolConfigService) throw Error('TOOL_CONFIG_UNAVAILABLE');
+    if (!toolId) throw Error('INVALID_TOOL_ID');
+    if (this.registry.get(toolId)) throw Error('TOOL_ALREADY_LOADED');
+    const [tool] = await this.toolConfigService.reload(this.builtinProviders, toolId);
+    if (!tool || tool.descriptor.id !== toolId) throw Error('TOOL_UNAVAILABLE');
+    if (this.registry.get(toolId)) throw Error('TOOL_ALREADY_LOADED');
+    await this.registerTool(tool);
+    return tool;
+  }
+
+  async unloadSingleTool(toolId: string) {
+    const state = this.executor.inspectInstance(toolId);
+    if (state.activeCount || state.drainingCount || state.fenced) throw Error('TOOL_BUSY');
+    const tool = this.registry.get(toolId);
+    if (tool) tool.status = 'stopped';
+    await this.unregisterTool(toolId);
+  }
+
   async unregisterTool(toolId: string): Promise<void> {
+    this.gateway.unregisterToolCapabilities(toolId);
     await this.stopEventSource(toolId);
     await this.registry.unregister(toolId);
     this.logger.log(`工具已注销: ${toolId}`);

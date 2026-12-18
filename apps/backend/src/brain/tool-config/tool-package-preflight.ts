@@ -1,0 +1,68 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  defaultPluginResolver,
+  assertWithinDir,
+  isValidPackageSpecifier,
+} from '../../motor/motor-tool-runner/core/plugin-resolver';
+import { validateDependencies } from './tool-dependencies';
+import type { ToolConfig } from './tool-config.types';
+export function assertToolId(id: string) {
+  if (typeof id !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(id)) throw Error('INVALID_TOOL_ID');
+}
+export function preflight(dir: string, id: string, name?: string) {
+  assertToolId(id);
+  function scan(folder: string) {
+    for (const item of fs.readdirSync(folder, { withFileTypes: true })) {
+      const file = path.join(folder, item.name);
+      if (item.isSymbolicLink()) throw Error('PATH_ESCAPE');
+      if (item.isDirectory()) {
+        if (item.name !== '.git') scan(file);
+        continue;
+      }
+      if (!item.isFile()) throw Error('INVALID_FILE');
+      const content = fs.readFileSync(file, 'utf8');
+      if (
+        /-----BEGIN .*PRIVATE KEY-----|sk-[\w-]{16,}|(?:api[_-]?key|password|token|secret)["']?\s*[:=]\s*["'](?!\$\{)[^"']+["']/i.test(
+          content,
+        )
+      )
+        throw Error('SECRET_LITERAL');
+    }
+  }
+  scan(dir);
+  const read = (file: string) =>
+    JSON.parse(fs.readFileSync(assertWithinDir(dir, path.join(dir, file)), 'utf8'));
+  const pkg = read('package.json');
+  if (
+    !isValidPackageSpecifier(pkg.name) ||
+    (name && pkg.name !== name) ||
+    !defaultPluginResolver.entryIn(dir)
+  )
+    throw Error('INVALID_PACKAGE');
+  if (
+    Object.keys(pkg.scripts ?? {}).some((k) =>
+      /^(preinstall|install|postinstall|prepare|preprepare|postprepare|prepublish|prepublishOnly|publish|postpublish|prepack|postpack)$/.test(
+        k,
+      ),
+    ) ||
+    fs.existsSync(path.join(dir, 'binding.gyp'))
+  )
+    throw Error('LIFECYCLE_SCRIPT');
+  const config: ToolConfig = read('config/' + id + '.json');
+  if (
+    config.id !== id ||
+    config.providerModule !== pkg.name ||
+    config.type !== 'builtin' ||
+    !config.name ||
+    typeof config.name !== 'string' ||
+    typeof config.version !== 'string' ||
+    !Array.isArray(config.capabilities) ||
+    !config.capabilities.length ||
+    config.capabilities.some((c) => typeof c.name !== 'string' || !c.name) ||
+    config.lifecycle
+  )
+    throw Error('INVALID_CONFIG');
+  validateDependencies(config.dependencies);
+  return config;
+}

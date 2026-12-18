@@ -66,6 +66,14 @@ export class MotorGateway {
   /**
    * 注册工具的 Capabilities 到 Neural Core
    */
+  private readonly toolCapabilities = new Map<string, string[]>();
+
+  unregisterToolCapabilities(id: string) {
+    const ids = this.toolCapabilities.get(id);
+    if (ids) this.coreService.unregisterCapabilities(MOTOR_TOOL_RUNNER_ACTOR.actorId, ids);
+    this.toolCapabilities.delete(id);
+  }
+
   registerToolCapabilities(tool: ToolInstance): void {
     const capabilities: Capability[] = tool.descriptor.capabilities.map((cap) => ({
       id: `${tool.descriptor.id}.${cap.name}`,
@@ -98,6 +106,7 @@ export class MotorGateway {
       online: true,
     });
 
+    this.toolCapabilities.set(tool.descriptor.id, capabilities.map(c => c.id));
     this.coreService.registerCapabilities(capabilities);
     this.logger.log(
       `工具 Capabilities 注册: ${tool.descriptor.id}, 数量: ${capabilities.length}`,

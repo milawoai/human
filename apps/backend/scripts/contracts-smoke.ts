@@ -396,9 +396,10 @@ async function main(): Promise<void> {
     console.log('✓ PluginResolver：外部目录解析 / 加载 / 工厂 provider / 包内文件 / CJS 直接实例 / 顶层条件 exports');
 
     // 经真实宿主加载器验证，而不是手动取导出并调用工厂。
-    const configService = new ToolConfigService();
+    const configService = new ToolConfigService({ resolver, toolsDir: path.join(tmpRoot, 'tools') });
+    fs.cpSync(path.resolve(__dirname, '../test-fixtures/mock-tts-tool'), path.join(tmpRoot, 'repo-mock'), { recursive: true });
     const fixtureProvider = await configService['loadProviderFromModule'](
-      path.resolve(__dirname, '../test-fixtures/mock-tts-tool/index.js'), undefined, 'mock-tts',
+      'repo-mock', undefined, 'mock-tts', 'installed',
     );
     assert.strictEqual(fixtureProvider?.providerId, 'mock-tts', '仓库 CJS mock 工厂须能由宿主加载');
 
@@ -416,9 +417,12 @@ async function main(): Promise<void> {
       { name: 'throwing-factory', ext: 'mjs', code: 'export function create() { throw new Error("fixture failure"); }', valid: false },
     ];
     for (const test of loaderCases) {
-      const entryPath = path.join(tmpRoot, `${test.name}.${test.ext}`);
+      const dir = path.join(tmpRoot, test.name);
+      fs.mkdirSync(dir);
+      const entryPath = path.join(dir, 'index.' + test.ext);
+      fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: test.name, main: path.basename(entryPath) }));
       fs.writeFileSync(entryPath, test.code);
-      const loaded = await configService['loadProviderFromModule'](entryPath, test.exportName, 'loader-test');
+      const loaded = await configService['loadProviderFromModule'](test.name, test.exportName, 'loader-test', 'installed');
       if (!test.valid) {
         assert.strictEqual(loaded, null, `${test.name}: 无效工厂应拒绝加载`);
         continue;

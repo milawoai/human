@@ -56,6 +56,10 @@ export interface ExtendedToolContext extends ToolContext {
 
 @Injectable()
 export class ToolExecutor {
+  inspectInstance(id: string) {
+    return this.pool.inspect('instance:' + id);
+  }
+
   private readonly logger = new Logger(ToolExecutor.name);
 
   constructor(

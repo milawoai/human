@@ -82,6 +82,7 @@ export interface ToolInterfaceConfig {
  * 工具详情配置 — tools/*.json 的结构
  */
 export interface ToolConfig {
+ dependencies?: ToolDependencySpec[];
   id: string;
   name: string;
   version: string;
@@ -148,3 +149,34 @@ export interface ToolIndex {
 
 /** 默认配置目录 */
 export const DEFAULT_TOOLS_DIR = '.ai_secretary/tools';
+export interface ToolDependencyPlatformCommands {
+  install?: string;
+  upgrade?: string;
+  uninstall?: string;
+}
+
+export interface ToolDependencySpec {
+  id: string;
+  kind: 'binary';
+  /** 仅允许裸命令名 /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/，禁止路径分隔符与 '..' */
+  command: string;
+  /** 可选版本探测参数；仅当 (command, versionArgs) 命中宿主可信探测策略表时才执行探测 */
+  versionArgs?: string[];
+  minVersion?: string;       // 可选最低版本（如 '2024.01.01'）
+  required?: boolean;        // 默认 true
+  description?: string;
+  commands?: Partial<Record<'darwin' | 'linux' | 'win32', ToolDependencyPlatformCommands>>;
+}
+
+export interface ToolDependencyCheckResult {
+  id: string;
+  command: string;
+  required: boolean;
+  ok: boolean;
+  status: 'ok' | 'missing' | 'outdated' | 'unverified_probe' | 'rejected' | 'error';
+  resolvedPath?: string;
+  detectedVersion?: string;
+  minVersion?: string;
+  hintCommands?: ToolDependencyPlatformCommands;
+  message: string;
+}

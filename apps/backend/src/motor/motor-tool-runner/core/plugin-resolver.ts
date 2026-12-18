@@ -23,48 +23,70 @@ export function defaultPluginRoots(): string[] {
   return [path.join(os.homedir(), '.ai_secretary', 'plugins', 'node_modules')];
 }
 
+type Options = { origin?: import('./tool-descriptor').ToolOrigin };
+export function isValidPackageSpecifier(name: string) {
+  return (
+    typeof name === 'string' &&
+    !name.includes('..') &&
+    /^(?:@[a-z0-9][a-z0-9._-]{0,127}\/)?[a-z0-9][a-z0-9._-]{0,127}$/.test(name)
+  );
+}
+export function assertWithinDir(base: string, target: string) {
+  const root = fs.realpathSync(base),
+    file = fs.realpathSync(target);
+  if (file !== root && !file.startsWith(root + path.sep)) throw Error('PATH_ESCAPE');
+  return file;
+}
 export class PluginResolver {
-  constructor(private readonly roots: string[] = defaultPluginRoots()) {}
-
-  /**
-   * 解析包入口文件的绝对路径。
-   * 找不到返回 null（不抛异常，调用方决定如何记录）。
-   */
-  resolveEntry(specifier: string): string | null {
-    // ① 宿主 node_modules（CJS require.resolve，覆盖 backend 依赖与根 workspace 提升）
-    try {
-      const resolved = require.resolve(specifier);
-      if (resolved) return resolved;
-    } catch {
-      /* 不在宿主依赖中，继续找插件根目录 */
+  constructor(readonly roots: string[] = defaultPluginRoots()) {}
+  packageDir(name: string, options: Options = {}) {
+    if (options.origin !== undefined && !['core', 'bundled', 'installed'].includes(options.origin))
+      throw Error('INVALID_ORIGIN');
+    if (!isValidPackageSpecifier(name)) throw Error('INVALID_PACKAGE');
+    if (options.origin !== 'installed') {
+      for (const root of require.resolve.paths(name) ?? []) {
+        const dir = path.join(root, name);
+        if (fs.existsSync(dir)) return fs.realpathSync(dir);
+      }
     }
-
-    // ② 插件安装根目录
     for (const root of this.roots) {
-      const entry = this.resolveFromRoot(root, specifier);
-      if (entry) return entry;
+      const dir = path.join(root, name);
+      if (fs.existsSync(dir)) return assertWithinDir(root, dir);
     }
     return null;
   }
-
-  /**
-   * 解析包内相对路径文件（如 `${module}/config/<id>.json`）。
-   * 供 motor.tool.install 的配置同步使用，同样支持外部目录。
-   */
-  resolvePackageFile(specifier: string, relativePath: string): string | null {
-    try {
-      const resolved = require.resolve(`${specifier}/${relativePath}`);
-      if (resolved) return resolved;
-    } catch {
-      /* fallthrough 到插件根目录 */
+  resolveEntry(name: string, options: Options = {}) {
+    const dir = this.packageDir(name, options);
+    if (!dir) return null;
+    if (options.origin !== 'installed') {
+      let host: string | undefined;
+      try {
+        host = require.resolve(name);
+      } catch {}
+      if (host && path.isAbsolute(host)) return assertWithinDir(dir, host);
     }
-    for (const root of this.roots) {
-      const candidate = path.join(root, ...specifier.split('/'), ...relativePath.split('/'));
-      if (fs.existsSync(candidate)) return candidate;
-    }
-    return null;
+    return this.entryIn(dir);
   }
-
+  entryIn(dir: string) {
+    const pkg = JSON.parse(fs.readFileSync(assertWithinDir(dir, path.join(dir, 'package.json')), 'utf8'));
+    const entry = this.pickEntry(pkg);
+    return entry
+      ? this.fileIn(dir, entry)
+      : (this.fileIn(dir, 'dist/index.js') ?? this.fileIn(dir, 'index.js'));
+  }
+  private fileIn(dir: string, file: string) {
+    if (path.isAbsolute(file) || file.includes('\\') || file.split('/').includes('..'))
+      throw Error('PATH_ESCAPE');
+    const target = path.join(dir, file);
+    if (!fs.existsSync(target)) return null;
+    const real = assertWithinDir(dir, target);
+    if (!fs.statSync(real).isFile()) throw Error('INVALID_FILE');
+    return real;
+  }
+  resolvePackageFile(name: string, file: string, options: Options = {}) {
+    const dir = this.packageDir(name, options);
+    return dir ? this.fileIn(dir, file) : null;
+  }
   /**
    * 动态导入插件包，返回其模块命名空间（不做展开）。
    *
@@ -78,35 +100,13 @@ export class PluginResolver {
    *   - ESM 包：具名导出 + default 均可直接读取
    *   - CJS 包：module.exports 位于 default（工厂对象、provider 实例均如此）
    */
-  async importModule(specifier: string): Promise<Record<string, unknown>> {
-    const entry = this.resolveEntry(specifier);
+  async importModule(specifier: string, options: Options = {}): Promise<Record<string, unknown>> {
+    const entry = this.resolveEntry(specifier, options);
     if (!entry) {
-      throw new Error(
-        `插件包 ${specifier} 未找到（查找范围：宿主 node_modules + ${this.roots.join(', ')}）`,
-      );
+      throw new Error(`插件包 ${specifier} 未找到（查找范围：宿主 node_modules + ${this.roots.join(', ')}）`);
     }
     const dynamicImport = new Function('u', 'return import(u)') as (u: string) => Promise<unknown>;
     return (await dynamicImport(pathToFileURL(entry).href)) as Record<string, unknown>;
-  }
-
-  /** 从单个插件根目录解析包入口 */
-  private resolveFromRoot(root: string, specifier: string): string | null {
-    const pkgDir = path.join(root, ...specifier.split('/'));
-    const pkgJsonPath = path.join(pkgDir, 'package.json');
-    if (!fs.existsSync(pkgJsonPath)) return null;
-
-    let pkg: Record<string, unknown>;
-    try {
-      pkg = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf-8'));
-    } catch {
-      return null;
-    }
-
-    const entryRelative = this.pickEntry(pkg);
-    if (!entryRelative) return null;
-
-    const entry = path.resolve(pkgDir, entryRelative);
-    return fs.existsSync(entry) ? entry : null;
   }
 
   /**
@@ -132,7 +132,7 @@ export class PluginResolver {
     if (typeof module_ === 'string') return module_;
     const main = pkg.main;
     if (typeof main === 'string') return main;
-    return 'dist/index.js';
+    return null;
   }
 
   /** 条件表 → 入口字符串；支持一层嵌套（如 node 条件内再含 import/default） */

@@ -4,7 +4,7 @@
  * 负责从 ~/.ai_secretary/tools/ 目录读取工具配置
  * 配置在每次获取时重新加载（无缓存）
  */
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { spawn } from 'child_process';
 import * as http from 'http';
 import * as https from 'https';
@@ -33,7 +33,14 @@ import type {
 } from '@/motor/motor-tool-runner/core/tool-descriptor';
 import type { ToolContext } from '@/motor/motor-tool-runner/core/tool-context';
 import { getDefaultRegistry, ContractRegistry } from '@human/contracts';
-import { defaultPluginResolver } from '@/motor/motor-tool-runner/core/plugin-resolver';
+import {
+  defaultPluginResolver,
+  PluginResolver,
+  assertWithinDir,
+} from '@/motor/motor-tool-runner/core/plugin-resolver';
+import { randomUUID } from 'node:crypto';
+import { assertToolId, preflight } from './tool-package-preflight';
+import { checkToolDependencies } from './tool-dependencies';
 
 @Injectable()
 export class ToolConfigService {
@@ -41,6 +48,7 @@ export class ToolConfigService {
 
   /** 配置目录路径 */
   private readonly toolsDir: string;
+  private readonly resolver: PluginResolver;
 
   /**
    * 类别契约注册表（进程级单例，与 ToolExecutor 共用同一实例）：
@@ -48,8 +56,9 @@ export class ToolConfigService {
    */
   private readonly contractRegistry: ContractRegistry = getDefaultRegistry();
 
-  constructor() {
-    this.toolsDir = path.join(os.homedir(), DEFAULT_TOOLS_DIR);
+  constructor(@Optional() options?: { toolsDir?: string; resolver?: PluginResolver }) {
+    this.resolver = options?.resolver ?? defaultPluginResolver;
+    this.toolsDir = options?.toolsDir ?? path.join(os.homedir(), DEFAULT_TOOLS_DIR);
   }
 
   /**
@@ -87,12 +96,9 @@ export class ToolConfigService {
     // 创建默认 index.json
     const indexPath = path.join(toolsDir, 'index.json');
     if (!fs.existsSync(indexPath)) {
-      const defaultIndex: ToolIndex = {
-        version: '1.0',
-        lastUpdated: Date.now(),
-        tools: [],
-      };
-      fs.writeFileSync(indexPath, JSON.stringify(defaultIndex, null, 2), 'utf-8');
+      this.write((index) => {
+        if (!fs.existsSync(indexPath)) this.commit(index);
+      });
       this.logger.log(`创建默认索引文件: ${indexPath}`);
     }
 
@@ -104,33 +110,34 @@ export class ToolConfigService {
    * 重新加载所有工具配置
    * @param builtinProviders 内置工具提供者
    */
-  async reload(builtinProviders: BuiltinToolProvider[] = []): Promise<ToolInstance[]> {
-    const index = this.loadIndex();
+  async reload(builtinProviders: BuiltinToolProvider[] = [], only?: string): Promise<ToolInstance[]> {
+    const index = only ? this.loadIndexStrict() : this.loadIndex();
     const tools: ToolInstance[] = [];
 
     // 动态加载的 provider 缓存（providerModule 解析结果），与传入的 builtinProviders 合并使用
     const dynamicProviders: BuiltinToolProvider[] = [];
 
     for (const item of index.tools) {
+      if (only && item.id !== only) continue;
       if (!item.enabled) {
         this.logger.debug(`工具 ${item.id} 已禁用，跳过`);
         continue;
       }
 
       const config = this.loadToolConfig(item.configFile);
-      if (config) {
+      if (config && config.id === item.id) {
         // 新机制：若配置声明了 providerModule，先 dynamicImport 加载 provider
         if (config.providerModule) {
-          const existing = dynamicProviders.find(p => p.providerId === config.id);
+          const existing = dynamicProviders.find((p) => p.providerId === config.id);
           if (!existing) {
             const provider = await this.loadProviderFromModule(
               config.providerModule,
               config.providerExport,
               config.id,
+              config.origin,
             );
-            if (provider) {
-              dynamicProviders.push(provider);
-            }
+            if (!provider || provider.providerId !== config.id) continue;
+            dynamicProviders.push(provider);
           }
         }
         const instance = this.toToolInstance(config, [...builtinProviders, ...dynamicProviders]);
@@ -173,11 +180,12 @@ export class ToolConfigService {
     moduleName: string,
     exportName: string | undefined,
     toolId: string,
+    origin?: ToolConfig['origin'],
   ): Promise<BuiltinToolProvider | null> {
     try {
       // 经 PluginResolver 解析入口（宿主 node_modules → 插件根目录 ~/.ai_secretary/plugins），
       // 使工程外安装的插件包可被加载
-      const mod = await defaultPluginResolver.importModule(moduleName);
+      const mod = await this.resolver.importModule(moduleName, { origin });
       // namespace 保留原生形态（见 PluginResolver.importModule 约定）：
       // - 显式指定导出名：优先具名导出，回退 default 上的同名属性
       // - 未指定：优先具名 create 工厂，回退 default（CJS 的 module.exports 即在此）
@@ -187,7 +195,9 @@ export class ToolConfigService {
         ? (mod[exportName] ?? (defaultExport as Record<string, unknown> | undefined)?.[exportName])
         : (mod.create ?? defaultExport);
       if (!target) {
-        this.logger.error(`工具 ${toolId} 动态加载 provider 失败: 包 ${moduleName} 无导出 ${exportName || 'default'}`);
+        this.logger.error(
+          `工具 ${toolId} 动态加载 provider 失败: 包 ${moduleName} 无导出 ${exportName || 'default'}`,
+        );
         return null;
       }
       // 工厂函数、工厂对象、直接实例统一归一化，再校验 provider 的运行时形状。
@@ -231,8 +241,7 @@ export class ToolConfigService {
     }
 
     try {
-      const content = fs.readFileSync(indexPath, 'utf-8');
-      const index = JSON.parse(content) as ToolIndex;
+      const index = this.loadIndexStrict();
       this.logger.debug(`已加载索引: ${index.tools.length} 个工具`);
       return index;
     } catch (error) {
@@ -253,7 +262,10 @@ export class ToolConfigService {
     }
 
     try {
-      const content = fs.readFileSync(configPath, 'utf-8');
+      const content = fs.readFileSync(
+        assertWithinDir(path.join(this.toolsDir, 'tools'), configPath),
+        'utf-8',
+      );
       const config = JSON.parse(content) as ToolConfig;
       this.logger.debug(`已加载工具配置: ${config.id}`);
       return config;
@@ -264,83 +276,195 @@ export class ToolConfigService {
   }
 
   /**
-   * 保存工具配置到文件
+   * 写前严格读取，仅允许索引不存在时初始化
    */
-  saveToolConfig(config: ToolConfig): boolean {
-    const configFile = `tools/${config.id}.json`;
-    const configPath = path.join(this.toolsDir, configFile);
-
+  loadIndexStrict(): ToolIndex {
+    const file = path.join(this.toolsDir, 'index.json');
     try {
-      fs.writeFileSync(configPath, JSON.stringify(config, null, 2), 'utf-8');
-      this.updateIndex(config.id, config.name, true, configFile);
-      this.logger.log(`已保存工具配置: ${config.id}`);
+      fs.lstatSync(file);
+    } catch (e) {
+      if (e.code === 'ENOENT') return { version: '1.0', lastUpdated: 0, tools: [] };
+      throw e;
+    }
+    try {
+      const index: ToolIndex = JSON.parse(fs.readFileSync(assertWithinDir(this.toolsDir, file), 'utf8'));
+      if (index.version !== '1.0' || !Number.isFinite(index.lastUpdated) || !Array.isArray(index.tools))
+        throw Error();
+      const seen = new Set<string>();
+      for (const t of index.tools) {
+        assertToolId(t.id);
+        if (
+          seen.has(t.id) ||
+          typeof t.enabled !== 'boolean' ||
+          typeof t.name !== 'string' ||
+          t.configFile !== 'tools/' + t.id + '.json'
+        )
+          throw Error();
+        seen.add(t.id);
+      }
+      return index;
+    } catch {
+      throw Error('TOOL_INDEX_CORRUPTED');
+    }
+  }
+  private atomic(file: string, data: unknown, raw = false) {
+    const temp = path.join(path.dirname(file), '.' + randomUUID() + '.tmp');
+    try {
+      fs.writeFileSync(temp, raw ? String(data) : JSON.stringify(data, null, 2), { flag: 'wx', mode: 0o600 });
+      fs.renameSync(temp, file);
+    } finally {
+      fs.rmSync(temp, { force: true });
+    }
+  }
+  private write<T>(action: (index: ToolIndex) => T): T {
+    const dir = path.join(this.toolsDir, 'tools');
+    fs.mkdirSync(dir, { recursive: true });
+    if (fs.lstatSync(dir).isSymbolicLink()) throw Error('PATH_ESCAPE');
+    const lock = path.join(this.toolsDir, 'index.json.lock');
+    let fd: number;
+    for (let i = 0; ; i++) {
+      try {
+        fd = fs.openSync(lock, 'wx');
+        break;
+      } catch (e) {
+        if (e.code !== 'EEXIST') throw e;
+        if (i >= 40) throw Error('TOOL_INDEX_LOCKED: 检查写入进程和陈旧锁 ' + lock);
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+      }
+    }
+    try {
+      return action(this.loadIndexStrict());
+    } finally {
+      fs.closeSync(fd);
+      fs.unlinkSync(lock);
+    }
+  }
+  private commit(index: ToolIndex) {
+    index.lastUpdated = Date.now();
+    this.atomic(path.join(this.toolsDir, 'index.json'), index);
+  }
+  private persist(index: ToolIndex, config: ToolConfig, enabled: boolean, create = false) {
+    const { id, name, enabled: ignored, ...rest } = config;
+    assertToolId(id);
+    const configFile = 'tools/' + id + '.json',
+      file = path.join(this.toolsDir, configFile);
+    const existing = index.tools.find((t) => t.id === id);
+    const present = fs.readdirSync(path.dirname(file)).includes(path.basename(file));
+    if (create && (existing || present)) throw Error('TOOL_ALREADY_REGISTERED');
+    const old = present ? fs.readFileSync(assertWithinDir(this.toolsDir, file), 'utf8') : null;
+    if (existing) Object.assign(existing, { name, enabled });
+    else index.tools.push({ id, name, enabled, configFile });
+    this.atomic(file, { id, name, ...rest });
+    try {
+      this.commit(index);
+    } catch (e) {
+      if (old !== null) this.atomic(file, old, true);
+      else fs.unlinkSync(file);
+      throw e;
+    }
+    return { id, name, enabled, dependencies: config.dependencies ?? [] };
+  }
+  registerPackageTool({
+    packageName,
+    toolId,
+    origin = 'installed',
+  }: {
+    packageName: string;
+    toolId: string;
+    origin?: 'installed' | 'bundled';
+  }) {
+    assertToolId(toolId);
+    if (['pi-coding-tools', 'system-session-tools', 'example-hello'].includes(toolId))
+      throw Error('CORE_TOOL_PROTECTED');
+    if (!['installed', 'bundled'].includes(origin)) throw Error('INVALID_ORIGIN');
+    return this.write((index) => {
+      if (
+        index.tools.some((t) => t.id === toolId) ||
+        fs.existsSync(path.join(this.toolsDir, 'tools', toolId + '.json'))
+      )
+        throw Error('TOOL_ALREADY_REGISTERED');
+      const dir = this.resolver.packageDir(packageName, { origin });
+      if (!dir) throw Error('PACKAGE_NOT_FOUND');
+      const config = preflight(dir, toolId, packageName);
+      return this.persist(index, { ...config, origin }, false, true);
+    });
+  }
+  private detail(index: ToolIndex, id: string) {
+    assertToolId(id);
+    const item = index.tools.find((t) => t.id === id);
+    if (!item) throw Error('TOOL_NOT_FOUND');
+    const file = path.join(this.toolsDir, item.configFile);
+    assertWithinDir(this.toolsDir, file);
+    if (fs.lstatSync(file).isSymbolicLink()) throw Error('PATH_ESCAPE');
+    const config = this.loadToolConfig(item.configFile);
+    if (!config || config.id !== id) throw Error('INVALID_CONFIG');
+    return { item, config, file };
+  }
+  private probe(config: ToolConfig) {
+    const dir = config.providerModule && this.resolver.packageDir(config.providerModule, config);
+    if (config.providerModule && !dir) throw Error('PACKAGE_NOT_FOUND');
+    return checkToolDependencies(config.dependencies, [...this.resolver.roots, ...(dir ? [dir] : [])]);
+  }
+  checkDependencies(id: string) {
+    return this.probe(this.detail(this.loadIndexStrict(), id).config);
+  }
+  setToolEnabled(id: string, enabled: boolean) {
+    return this.write((index) => {
+      const { item, config } = this.detail(index, id);
+      if (enabled) {
+        const checks = this.probe(config);
+        if (checks.some((c) => c.required && !c.ok))
+          throw Error('DEPENDENCY_MISSING ' + JSON.stringify(checks));
+      }
+      item.enabled = enabled;
+      this.commit(index);
+      return item;
+    });
+  }
+  unregisterTool(id: string) {
+    if (['pi-coding-tools', 'system-session-tools', 'example-hello'].includes(id))
+      throw Error('CORE_TOOL_PROTECTED');
+    return this.write((index) => {
+      const { config, file, item } = this.detail(index, id);
+      if (config.origin === 'core') throw Error('CORE_TOOL_PROTECTED');
+      assertWithinDir(path.join(this.toolsDir, 'tools'), file);
+      index.tools.splice(index.tools.indexOf(item), 1);
+      this.commit(index);
+      try {
+        fs.unlinkSync(file);
+      } catch (e) {
+        index.tools.push(item);
+        this.commit(index);
+        throw e;
+      }
       return true;
-    } catch (error) {
-      this.logger.error(`保存工具配置失败 ${config.id}: ${error}`);
-      return false;
-    }
+    });
   }
-
-  /**
-   * 从索引中移除工具
-   */
-  removeTool(toolId: string): boolean {
-    const index = this.loadIndex();
-    const itemIndex = index.tools.findIndex(t => t.id === toolId);
-
-    if (itemIndex === -1) {
-      return false;
-    }
-
-    const item = index.tools[itemIndex];
-
-    // 删除配置文件
-    const configPath = path.join(this.toolsDir, item.configFile);
-    if (fs.existsSync(configPath)) {
-      fs.unlinkSync(configPath);
-    }
-
-    // 从索引中移除
-    index.tools.splice(itemIndex, 1);
-    index.lastUpdated = Date.now();
-    this.saveIndex(index);
-
-    this.logger.log(`已从索引中移除工具: ${toolId}`);
-    return true;
+  removeTool(id: string) {
+    return this.unregisterTool(id);
   }
-
-  /**
-   * 更新工具在索引中的信息
-   */
-  updateIndex(id: string, name: string, enabled: boolean, configFile: string): void {
-    const index = this.loadIndex();
-    const existing = index.tools.find(t => t.id === id);
-
-    if (existing) {
-      existing.name = name;
-      existing.enabled = enabled;
-      existing.configFile = configFile;
-    } else {
-      index.tools.push({ id, name, enabled, configFile });
-    }
-
-    index.lastUpdated = Date.now();
-    this.saveIndex(index);
+  saveToolConfig(config: ToolConfig) {
+    return this.write((index) => {
+      this.persist(index, config, index.tools.find((t) => t.id === config.id)?.enabled ?? false);
+      return true;
+    });
   }
-
-  /**
-   * 保存索引文件
-   */
-  private saveIndex(index: ToolIndex): void {
-    const indexPath = path.join(this.toolsDir, 'index.json');
-    fs.writeFileSync(indexPath, JSON.stringify(index, null, 2), 'utf-8');
+  updateIndex(id: string, name: string, enabled: boolean, configFile: string) {
+    this.write((index) => {
+      assertToolId(id);
+      if (configFile !== 'tools/' + id + '.json') throw Error('INVALID_CONFIG');
+      const { item } = this.detail(index, id);
+      if (enabled && !item.enabled) throw Error('USE_SET_TOOL_ENABLED');
+      Object.assign(item, { name, enabled });
+      this.commit(index);
+    });
   }
 
   /**
    * 将 ToolConfig 转换为 ToolInstance
    */
   private toToolInstance(config: ToolConfig, builtinProviders: BuiltinToolProvider[] = []): ToolInstance {
-    const capabilities: ToolCapability[] = config.capabilities.map(cap => ({
+    const capabilities: ToolCapability[] = config.capabilities.map((cap) => ({
       name: cap.name,
       description: cap.description,
       resources: cap.resources,
@@ -348,13 +472,13 @@ export class ToolConfigService {
       returnsSchema: cap.returns as Record<string, unknown>,
     }));
 
-    const events: ToolEvent[] = (config.events || []).map(ev => ({
+    const events: ToolEvent[] = (config.events || []).map((ev) => ({
       name: ev.name,
       description: ev.description,
       payloadSchema: ev.payloadSchema,
     }));
 
-    const interfaces: ToolInterface[] = (config.interfaces || []).map(iface => ({
+    const interfaces: ToolInterface[] = (config.interfaces || []).map((iface) => ({
       name: iface.name,
       type: iface.type,
       endpoint: iface.endpoint,
@@ -364,22 +488,26 @@ export class ToolConfigService {
       description: iface.description,
     }));
 
-    const lifecycle: ToolLifecycleCommands | undefined = config.lifecycle ? {
-      start: config.lifecycle.start,
-      startCwd: config.lifecycle.startCwd,
-      stop: config.lifecycle.stop,
-      restart: config.lifecycle.restart,
-      env: config.lifecycle.env,
-    } : undefined;
+    const lifecycle: ToolLifecycleCommands | undefined = config.lifecycle
+      ? {
+          start: config.lifecycle.start,
+          startCwd: config.lifecycle.startCwd,
+          stop: config.lifecycle.stop,
+          restart: config.lifecycle.restart,
+          env: config.lifecycle.env,
+        }
+      : undefined;
 
-    const healthCheck: HealthCheckConfig | undefined = config.healthCheck ? {
-      type: config.healthCheck.type,
-      endpoint: config.healthCheck.endpoint,
-      command: config.healthCheck.command,
-      intervalMs: config.healthCheck.intervalMs,
-      timeoutMs: config.healthCheck.timeoutMs,
-      maxRetries: config.healthCheck.maxRetries,
-    } : undefined;
+    const healthCheck: HealthCheckConfig | undefined = config.healthCheck
+      ? {
+          type: config.healthCheck.type,
+          endpoint: config.healthCheck.endpoint,
+          command: config.healthCheck.command,
+          intervalMs: config.healthCheck.intervalMs,
+          timeoutMs: config.healthCheck.timeoutMs,
+          maxRetries: config.healthCheck.maxRetries,
+        }
+      : undefined;
 
     // 基础描述符
     const descriptor: ToolDescriptor = {
@@ -400,11 +528,12 @@ export class ToolConfigService {
       category: config.category,
       contractVersion: config.contractVersion,
       origin: config.origin,
+      dependencies: config.dependencies,
     };
 
     // 如果是 builtin 类型，尝试使用 provider
     if (descriptor.type === 'builtin') {
-      const provider = builtinProviders.find(p => p.providerId === descriptor.id);
+      const provider = builtinProviders.find((p) => p.providerId === descriptor.id);
       if (provider) {
         this.logger.debug(`为工具 ${descriptor.id} 匹配到内置 Provider`);
         return provider.createInstance(descriptor);
@@ -438,16 +567,23 @@ export class ToolConfigService {
             const child = spawn(command, { shell: true });
             let stdout = '';
             let stderr = '';
-            child.stdout.on('data', (data) => { stdout += data.toString(); });
-            child.stderr.on('data', (data) => { stderr += data.toString(); });
+            child.stdout.on('data', (data) => {
+              stdout += data.toString();
+            });
+            child.stderr.on('data', (data) => {
+              stderr += data.toString();
+            });
             child.on('close', (code) => {
               resolve({
                 success: code === 0,
                 data: stdout.trim() || undefined,
-                error: code !== 0 ? {
-                  code: 'SHELL_ERROR',
-                  message: stderr.trim() || `命令退出码: ${code}`,
-                } : undefined,
+                error:
+                  code !== 0
+                    ? {
+                        code: 'SHELL_ERROR',
+                        message: stderr.trim() || `命令退出码: ${code}`,
+                      }
+                    : undefined,
               });
             });
             child.on('error', (err) => {
@@ -464,9 +600,9 @@ export class ToolConfigService {
         // Process 类型：通过接口调用
         executeImpl = async (capability, params) => {
           // 找到 capability 对应的接口
-          const capabilityConfig = config.capabilities.find(c => c.name === capability);
+          const capabilityConfig = config.capabilities.find((c) => c.name === capability);
           const interfaceName = capabilityConfig?.interface;
-          const iface = config.interfaces?.find(i => i.name === interfaceName);
+          const iface = config.interfaces?.find((i) => i.name === interfaceName);
 
           if (!iface) {
             return {
@@ -584,9 +720,9 @@ export class ToolConfigService {
 
       if (!fs.existsSync(configPath)) {
         // 详情文件不含 enabled（单一真相源在 index.json）
-        const { enabled: _omit, ...detailConfig } = config;
-        fs.writeFileSync(configPath, JSON.stringify(detailConfig, null, 2), 'utf-8');
-        this.updateIndex(config.id, config.name, config.enabled ?? false, configFile);
+        this.write((index) => {
+          if (!fs.existsSync(configPath)) this.persist(index, config, config.enabled ?? false, true);
+        });
         this.logger.log(`创建示例工具配置: ${config.id}`);
       }
     }
@@ -613,7 +749,7 @@ export class ToolConfigService {
     error?: { code: string; message: string };
   }> {
     // 1. 从磁盘已有的工具配置读 providerModule（确定包名）
-    const index = this.loadIndex();
+    const index = this.loadIndexStrict();
     const indexItem = index.tools.find((t) => t.id === toolId);
     let moduleName: string | undefined;
     if (indexItem) {
@@ -639,7 +775,7 @@ export class ToolConfigService {
    *
    * 覆盖策略：配置结构（capabilities / config / description 等）覆盖为包的最新版，
    * 但 **enabled 字段保留用户磁盘已有值**（启用状态是用户的运行时开关，
-   * 不应被包的出厂默认值重置；首次生成时用包的默认值）。
+   * 不应被包的出厂默认值重置；首次生成时禁用）。
    *
    * @param moduleName 包名（在 backend dependencies 或插件根目录中可被解析）
    * @param toolId 工具 id（同时是 config 文件名 <id>.json）
@@ -652,59 +788,21 @@ export class ToolConfigService {
     data?: { firstInstall: boolean; enabled: boolean; capabilities: number; moduleName: string };
     error?: { code: string; message: string };
   }> {
-    // 经 PluginResolver 解析（支持工程外插件根目录中的包）
-    const pkgConfigPath = defaultPluginResolver.resolvePackageFile(moduleName, `config/${toolId}.json`);
-    if (!pkgConfigPath) {
-      return {
-        success: false,
-        error: {
-          code: 'PACKAGE_NOT_FOUND',
-          message: `包 ${moduleName} 未安装或缺少 config/${toolId}.json`,
-        },
-      };
-    }
-
-    let pkgConfig: Record<string, unknown>;
-    try {
-      pkgConfig = JSON.parse(fs.readFileSync(pkgConfigPath, 'utf-8'));
-    } catch (error) {
-      return {
-        success: false,
-        error: { code: 'PACKAGE_CONFIG_INVALID', message: `包配置 JSON 解析失败: ${error}` },
-      };
-    }
-
-    const configFile = `tools/${toolId}.json`;
-    const destPath = path.join(this.toolsDir, configFile);
-    const firstInstall = !fs.existsSync(destPath);
-
-    // enabled 的单一真相源是 index.json，不从详情文件读。
-    // 已安装的工具保留 index.json 现有 enabled；首次安装用包默认值。
-    let enabled: boolean;
-    if (firstInstall) {
-      enabled = (pkgConfig.enabled as boolean) ?? false;
-    } else {
-      const index = this.loadIndex();
+    return this.write((index) => {
       const existing = index.tools.find((t) => t.id === toolId);
-      enabled = existing ? existing.enabled : (pkgConfig.enabled as boolean) ?? false;
-    }
-
-    try {
-      // 详情文件不含 enabled（enabled 只存 index.json）
-      const { enabled: _omit, ...detailConfig } = pkgConfig;
-      fs.writeFileSync(destPath, JSON.stringify(detailConfig, null, 2), 'utf-8');
-      this.updateIndex(toolId, (pkgConfig.name as string) ?? toolId, enabled, configFile);
-      const capabilities = Array.isArray(pkgConfig.capabilities) ? pkgConfig.capabilities.length : 0;
-      this.logger.log(
-        `安装/同步工具配置: ${toolId} (from ${moduleName}, firstInstall=${firstInstall}, enabled=${enabled}, capabilities=${capabilities})`,
-      );
-      return { success: true, data: { firstInstall, enabled, capabilities, moduleName } };
-    } catch (error) {
+      const current = existing ? this.detail(index, toolId).config : undefined;
+      if (current && current.providerModule !== moduleName) throw Error('INVALID_PACKAGE');
+      const origin = current?.origin ?? 'bundled';
+      const dir = this.resolver.packageDir(moduleName, { origin });
+      if (!dir) return { success: false, error: { code: 'PACKAGE_NOT_FOUND', message: moduleName } };
+      const config = preflight(dir, toolId, moduleName);
+      const enabled = existing?.enabled ?? false;
+      this.persist(index, { ...config, origin }, enabled, !existing);
       return {
-        success: false,
-        error: { code: 'WRITE_FAILED', message: `写入用户工具配置失败: ${error}` },
+        success: true,
+        data: { firstInstall: !existing, enabled, capabilities: config.capabilities.length, moduleName },
       };
-    }
+    });
   }
 
   /**
@@ -744,30 +842,36 @@ export class ToolConfigService {
       if (iface.auth === 'bearer' && (iface as any).token) {
         options.headers!['Authorization'] = `Bearer ${(iface as any).token}`;
       } else if (iface.auth === 'basic' && (iface as any).username) {
-        const credentials = Buffer.from(`${(iface as any).username}:${(iface as any).password || ''}`).toString('base64');
+        const credentials = Buffer.from(
+          `${(iface as any).username}:${(iface as any).password || ''}`,
+        ).toString('base64');
         options.headers!['Authorization'] = `Basic ${credentials}`;
       }
 
       const req = client.request(options, (res) => {
         let data = '';
-        res.on('data', (chunk) => { data += chunk; });
+        res.on('data', (chunk) => {
+          data += chunk;
+        });
         res.on('end', () => {
           try {
             const parsed = JSON.parse(data);
             resolve({
               success: res.statusCode !== undefined && res.statusCode < 400,
               data: parsed,
-              error: res.statusCode !== undefined && res.statusCode >= 400
-                ? { code: 'HTTP_ERROR', message: `HTTP ${res.statusCode}: ${data}` }
-                : undefined,
+              error:
+                res.statusCode !== undefined && res.statusCode >= 400
+                  ? { code: 'HTTP_ERROR', message: `HTTP ${res.statusCode}: ${data}` }
+                  : undefined,
             });
           } catch {
             resolve({
               success: res.statusCode !== undefined && res.statusCode < 400,
               data: data,
-              error: res.statusCode !== undefined && res.statusCode >= 400
-                ? { code: 'HTTP_ERROR', message: `HTTP ${res.statusCode}: ${data}` }
-                : undefined,
+              error:
+                res.statusCode !== undefined && res.statusCode >= 400
+                  ? { code: 'HTTP_ERROR', message: `HTTP ${res.statusCode}: ${data}` }
+                  : undefined,
             });
           }
         });

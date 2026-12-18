@@ -148,6 +148,12 @@ export class NeuralCoreService {
   }
 
   /** 注销指定 actor 的所有能力 */
+  unregisterCapabilities(actorId: string, ids: string[]): void {
+    for (const id of ids) {
+      if (this.capabilities.get(id)?.actor.actorId === actorId) this.capabilities.delete(id);
+    }
+  }
+
   unregisterCapabilitiesByActor(actorId: string): void {
     for (const [capId, cap] of this.capabilities) {
       if (cap.actor.actorId === actorId) {
