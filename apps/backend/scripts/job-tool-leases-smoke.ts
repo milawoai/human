@@ -187,6 +187,11 @@ async function pluginLeaseCases() {
     const mapped = tools.resolve(toolId, '1')!;
     assert.deepEqual(mapped.inputs, { text: 'string' });
     assert.equal(mapped.inputMeta?.text.label, 'JSON');
+    const instance = registry.get(id)!;
+    instance.validate = () => 'INVALID_URL';
+    assert.throws(() => submit('rejected', 'bad'), {code: 'INVALID_URL'});
+    assert.equal(runs().length, 0);
+    delete instance.validate;
     const bad = [
       { parametersSchema: { text: { type: 'array' } } },
       { parametersSchema: { text: { type: 'string', required: false } } },

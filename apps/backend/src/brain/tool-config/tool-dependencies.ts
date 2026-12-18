@@ -132,7 +132,10 @@ function checkOne(d: ToolDependencySpec, excluded: string[], asyncProbe: boolean
         return result('rejected');
       break;
     }
-    if (!resolvedPath) return result('missing');
+    if (!resolvedPath) {
+      const install = d.commands?.[process.platform]?.install;
+      return result('missing', `未找到程序 ${command}，请手动安装${install ? '：' + install : ''}`);
+    }
     if (d.versionArgs?.length !== 1 || probes.get(command) !== d.versionArgs[0])
       return result('unverified_probe');
     const options = {

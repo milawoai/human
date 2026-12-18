@@ -1,0 +1,66 @@
+{
+  "id": "example-cli",
+  "name": "CLI 示例",
+  "version": "1.0.0",
+  "type": "builtin",
+  "origin": "installed",
+  "enabled": false,
+  "providerModule": "human-example-cli",
+  "source": {
+    "url": "https://github.com/jqlang/jq",
+    "entry": "jq",
+    "kind": "cli"
+  },
+  "dependencies": [
+    {
+      "id": "jq",
+      "kind": "binary",
+      "command": "jq",
+      "versionArgs": ["--version"],
+      "required": true,
+      "commands": {
+        "darwin": {
+          "install": "brew install jq",
+          "upgrade": "brew upgrade jq",
+          "uninstall": "brew uninstall jq"
+        },
+        "linux": {
+          "install": "apt install jq",
+          "upgrade": "apt install --only-upgrade jq",
+          "uninstall": "apt remove jq"
+        },
+        "win32": {
+          "install": "scoop install jq",
+          "upgrade": "scoop update jq",
+          "uninstall": "scoop uninstall jq"
+        }
+      }
+    }
+  ],
+  "capabilities": [
+    {
+      "name": "version.read",
+      "description": "读取版本",
+      "resources": [
+        {
+          "key": "instance:example-cli",
+          "defaultCapacity": 1
+        }
+      ],
+      "job": {
+        "enabled": true,
+        "version": "1.0",
+        "timeoutMs": 30000,
+        "cancellableInFlight": true,
+        "survivesHost": false
+      },
+      "parameters": {},
+      "returns": {
+        "version": {
+          "type": "string",
+          "required": true
+        }
+      }
+    }
+  ]
+}

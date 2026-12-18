@@ -1568,6 +1568,16 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@human/yt-dlp-tool@npm:1.0.0, @human/yt-dlp-tool@workspace:packages/human-tools/yt-dlp-tool":
+  version: 0.0.0-use.local
+  resolution: "@human/yt-dlp-tool@workspace:packages/human-tools/yt-dlp-tool"
+  dependencies:
+    "@types/node": "npm:^22.20.5"
+    typescript: "npm:^5.9.3"
+    undici: "npm:8.12.4"
+  languageName: unknown
+  linkType: soft
+
 "@humanfs/core@npm:^0.19.1":
   version: 0.19.1
   resolution: "@humanfs/core@npm:0.19.1"
@@ -5008,6 +5018,7 @@ __metadata:
     "@earendil-works/pi-durable": "npm:1.8.0"
     "@human/cmux-tools": "npm:1.0.0"
     "@human/contracts": "npm:1.0.0"
+    "@human/yt-dlp-tool": "npm:1.0.0"
     "@nestjs/cli": "npm:^11.0.24"
     "@nestjs/common": "npm:^11.2.7"
     "@nestjs/core": "npm:^11.2.7"

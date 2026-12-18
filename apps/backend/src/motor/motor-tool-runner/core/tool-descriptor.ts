@@ -200,6 +200,8 @@ export interface AsyncEventSource {
 
 /** 工具实例 — 运行时工具对象 */
 export interface ToolInstance {
+  /** Synchronous, side-effect free literal input validation. Return a stable error code on failure. */
+  validate?(capability: string, params: Record<string, unknown>): string | undefined;
   readonly descriptor: ToolDescriptor;
   status: ToolStatus;
 

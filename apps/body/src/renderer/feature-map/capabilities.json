@@ -707,6 +707,44 @@
       }
     },
     {
+      "id": "video-info",
+      "title": "提取公开视频信息",
+      "category": "任务与执行",
+      "implementation": "api_present",
+      "desktopExposure": "backend_only",
+      "priorityHint": "next",
+      "runtimePrerequisites": [
+        "backend",
+        "plan-job-pilot",
+        "video-info-cli"
+      ],
+      "availableNow": false,
+      "pilot": true,
+      "verification": "existing_test_evidence",
+      "knownIssues": [],
+      "maintainer": {
+        "tracking": [
+          "human-1tr"
+        ],
+        "evidence": [
+          "packages/human-tools/yt-dlp-tool/README.md",
+          "packages/human-tools/yt-dlp-tool/config/yt-dlp.json",
+          "scripts/tool-plugin/yt-dlp.test.cjs",
+          "scripts/tool-plugin/s3-smoke.cjs"
+        ],
+        "interfaces": [
+          "http:GET /runtime/plan-jobs/tools",
+          "http:POST /runtime/plan-jobs"
+        ],
+        "expansion": "yt-dlp.video.info@1.0 已通过离线替身验证，真实站点及桌面表单待验收。"
+      },
+      "user": {
+        "summary": "读取单个公开视频的标题、作者、时长和网页地址，不下载视频文件。",
+        "entry": "启用后可由托管后端的计划任务调用，桌面参数表单尚未接入。",
+        "limits": "只接受公开网络链接。链接会发往外部站点，请勿提交私密链接。时长未知时显示为 0。"
+      }
+    },
+    {
       "id": "generic-plan-jobs",
       "title": "通用后台任务",
       "category": "任务与执行",
@@ -784,6 +822,7 @@
     "desktop-approval": "运行期文件审批需 Electron 托管后端提供审批通道。",
     "durable-pilot": "Durable 只读试点需后端启用。仓库启动脚本为托管后端默认开启。",
     "agent-profile": "外部 Agent 按本机可解析情况逐个注册。实际可选项随环境变化。",
+    "video-info-cli": "需构建并登记插件，自行准备 yt-dlp，通过依赖体检后手动启用。",
     "plan-job-pilot": "通用 Job 测试需要 Electron 本次启动托管后端。源码开发启动器默认开启计划 Job，外接后端不提供该桌面入口。"
   },
   "expansionPaths": [

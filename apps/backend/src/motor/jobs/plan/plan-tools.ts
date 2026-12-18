@@ -188,6 +188,18 @@ export function registeredPlanToolsSource(registry: ToolRegistry, executor: Tool
           cancellableInFlight: job.cancellableInFlight === true,
           survivesHost: job.survivesHost === true,
         },
+        validate(values) {
+          if (!instance.validate) return;
+          let code: string | undefined;
+          try {
+            code = instance.validate(cap.name, values);
+          } catch {
+            throw new StepFailure('INVALID_INPUT', '工具参数无效');
+          }
+          if (code !== undefined) {
+            throw new StepFailure(typeof code === 'string' && /^[A-Z0-9_]{1,64}$/.test(code) ? code : 'INVALID_INPUT', '工具参数无效');
+          }
+        },
         async run(values, jobId, key, signal, resourceLeases, stepId) {
           const result = await executor
             .execute(id, cap.name, values, {

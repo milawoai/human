@@ -1,0 +1,86 @@
+{
+  "id": "yt-dlp",
+  "name": "yt-dlp",
+  "version": "1.0.0",
+  "type": "builtin",
+  "origin": "bundled",
+  "enabled": false,
+  "providerModule": "@human/yt-dlp-tool",
+  "source": {
+    "url": "https://github.com/yt-dlp/yt-dlp",
+    "entry": "yt-dlp",
+    "kind": "cli"
+  },
+  "dependencies": [
+    {
+      "id": "yt-dlp",
+      "kind": "binary",
+      "command": "yt-dlp",
+      "versionArgs": ["--version"],
+      "required": true,
+      "commands": {
+        "darwin": {
+          "install": "brew install yt-dlp",
+          "upgrade": "brew upgrade yt-dlp",
+          "uninstall": "brew uninstall yt-dlp"
+        },
+        "linux": {
+          "install": "apt install yt-dlp",
+          "upgrade": "apt install --only-upgrade yt-dlp",
+          "uninstall": "apt remove yt-dlp"
+        },
+        "win32": {
+          "install": "scoop install yt-dlp",
+          "upgrade": "scoop update yt-dlp",
+          "uninstall": "scoop uninstall yt-dlp"
+        }
+      }
+    }
+  ],
+  "capabilities": [
+    {
+      "name": "video.info",
+      "description": "提取视频信息",
+      "resources": [
+        {
+          "key": "instance:yt-dlp",
+          "defaultCapacity": 1
+        }
+      ],
+      "job": {
+        "enabled": true,
+        "version": "1.0",
+        "timeoutMs": 30000,
+        "cancellableInFlight": true,
+        "survivesHost": false
+      },
+      "parameters": {
+        "url": {
+          "type": "string",
+          "required": true,
+          "label": "公开视频链接",
+          "description": "仅支持公开 http/https 链接，禁止访问本机或内网地址。",
+          "placeholder": "https://example.org/video/123"
+        }
+      },
+      "returns": {
+        "title": {
+          "type": "string",
+          "required": true
+        },
+        "uploader": {
+          "type": "string",
+          "required": true
+        },
+        "duration": {
+          "type": "number",
+          "required": true
+        },
+        "webpageUrl": {
+          "type": "string",
+          "required": true
+        }
+      }
+    }
+  ]
+}
