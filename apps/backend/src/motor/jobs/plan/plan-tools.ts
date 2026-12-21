@@ -101,7 +101,7 @@ export class PlanTools {
   }
 }
 
-export function ttsSource(registry: ToolRegistry, executor: ToolExecutor): PlanTool[] {
+export function ttsSource(registry: ToolRegistry, executor: Pick<ToolExecutor, 'executePlan'>): PlanTool[] {
   const id = 'qwen3-mlx';
   const instance = registry.get(id);
   if (!instance || !['ready', 'running'].includes(instance.status)) return [];
@@ -122,7 +122,7 @@ export function ttsSource(registry: ToolRegistry, executor: ToolExecutor): PlanT
     async run({ text }, jobId, key, _signal, resourceLeases, stepId) {
       const origin = 'http://127.0.0.1:' + (process.env.PORT ?? '12002');
       // The shared worker aborts all queued speech on abort. Let its own timeout stop it.
-      const result = await executor.execute(id, capability, { text, format: 'wav' },
+      const result = await executor.executePlan(id, capability, { text, format: 'wav' },
         { sessionId: jobId, toolCallId: key, publicBaseUrl: origin, resourceLeases, stepId });
       if (!result.success) {
         const code = result.error?.code ?? 'EXECUTION_ERROR';
@@ -164,7 +164,7 @@ function scalarFields(schema: unknown, meta?: NonNullable<PlanTool['inputMeta']>
   return { ...fields };
 }
 
-export function registeredPlanToolsSource(registry: ToolRegistry, executor: ToolExecutor): PlanTool[] {
+export function registeredPlanToolsSource(registry: ToolRegistry, executor: Pick<ToolExecutor, 'executePlan'>): PlanTool[] {
   const tools: PlanTool[] = [];
   for (const instance of registry.getAllInstances()) {
     if (!['ready', 'running'].includes(instance.status)) continue;
@@ -209,7 +209,7 @@ export function registeredPlanToolsSource(registry: ToolRegistry, executor: Tool
         },
         async run(values, jobId, key, signal, resourceLeases, stepId) {
           const result = await executor
-            .execute(id, cap.name, values, {
+            .executePlan(id, cap.name, values, {
               sessionId: jobId,
               toolCallId: key,
               signal,

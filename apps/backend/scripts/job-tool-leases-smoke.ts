@@ -216,7 +216,7 @@ async function pluginLeaseCases() {
       [{ success: false, error: { code: 'unsafe code', message: 'private diagnostic' } }, 'EXECUTION_ERROR'],
     ] as const) {
       const [testTool] = registeredPlanToolsSource(registry, {
-        execute: async () => data,
+        executePlan: async () => data,
       } as unknown as ToolExecutor);
       await assert.rejects(
         testTool.run({ text: '[]' }, 'test', 'key', new AbortController().signal),

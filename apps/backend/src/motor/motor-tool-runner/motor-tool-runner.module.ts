@@ -20,10 +20,14 @@ import { RuntimeModule } from '../../runtime/runtime.module';
 import { ToolConfigService } from '../tool-config/tool-config.service';
 import { ToolManagementController } from '../tool-config/tool-management.controller';
 
+import { ToolInvocationController } from '../invocations/tool-invocation.controller';
+import { ToolInvocationLedger } from '../invocations/tool-invocation-ledger';
+
 @Module({
   imports: [RuntimeModule, MotorResourcesModule, NeuralModule],
-  controllers: [TtsCacheController, ToolManagementController],
+  controllers: [TtsCacheController, ToolManagementController, ToolInvocationController],
   providers: [
+    ToolInvocationLedger,
     ToolConfigService,
     MotorToolRunnerService,
     ToolRegistry,

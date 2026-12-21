@@ -236,6 +236,7 @@ export class BrainAgentService implements OnModuleInit, InternalCommandHandler {
       this.readString(payload.contextSummary),
     );
     const { tools, preparedRouting } = await this.buildToolsWithRouting({
+      scope: { sessionId, runId },
       toolPreset,
       codingCwd,
       userText: continueMode ? undefined : userText,
@@ -550,6 +551,7 @@ export class BrainAgentService implements OnModuleInit, InternalCommandHandler {
 
   private async buildToolsWithRouting(options: {
     toolPreset: ToolPreset;
+    scope?: { sessionId: string; runId: string };
     codingCwd?: string;
     userText?: string;
     contextSummary?: string;
@@ -557,6 +559,7 @@ export class BrainAgentService implements OnModuleInit, InternalCommandHandler {
     signal?: AbortSignal;
   }): Promise<{ tools: AgentTool[]; preparedRouting?: PreparedAgentToolsResult }> {
     const baseTools = await this.buildTools({
+      scope: options.scope,
       toolPreset: options.toolPreset,
       codingCwd: options.codingCwd,
     });
@@ -665,6 +668,7 @@ export class BrainAgentService implements OnModuleInit, InternalCommandHandler {
 
   private async buildTools(options: {
     toolPreset: ToolPreset;
+    scope?: { sessionId: string; runId: string };
     codingCwd?: string;
   }): Promise<AgentTool[]> {
     if (options.toolPreset === 'none') return [];
@@ -678,7 +682,7 @@ export class BrainAgentService implements OnModuleInit, InternalCommandHandler {
 
     // 从 MotorToolRunner 获取工具（通过 ToolAdapterService），排除内部 router.decide
     const allTools = this.toolAdapterService
-      .getAllTools(hooks)
+      .getAllTools(hooks, options.scope)
       .filter((t) => !t.name.endsWith('.router.decide') && t.name !== TOOL_SEARCH_NAME);
 
     if (options.toolPreset === 'default') {

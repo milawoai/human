@@ -24,6 +24,15 @@ export class ToolManagementController {
     });
   }
 
+  @Get(':id')
+  detail(@Req() req: Request, @Param('id') id: string) {
+    return this.ownerOperation(req, () => {
+      const detail = this.config.describeRegistration(id);
+      const instance = this.runner.getRegistry().get(id);
+      return { ...detail, loaded: !!instance, status: instance?.status ?? 'unloaded' };
+    });
+  }
+
   @Post(':id/register')
   @HttpCode(200)
   register(@Req() req: Request, @Param('id') id: string) {

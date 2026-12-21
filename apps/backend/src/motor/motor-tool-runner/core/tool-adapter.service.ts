@@ -72,9 +72,10 @@ export class ToolAdapterService {
    * @param tool 工具实例
    * @param hooks 执行钩子
    */
-  toAgentTools(tool: ToolInstance, hooks?: ToolHooks): AgentTool[] {
+  toAgentTools(tool: ToolInstance, hooks?: ToolHooks, scope?: { sessionId: string; runId: string }): AgentTool[] {
     return tool.descriptor.capabilities.map(
-      (cap) => new AgentToolAdapter(tool, cap, this.executeTool.bind(this), hooks).createAgentTool()
+      (cap) => new AgentToolAdapter(tool, cap, (id, name, params, context) =>
+        this.executeTool(id, name, params, context, scope), hooks).createAgentTool()
     );
   }
 
@@ -121,10 +122,10 @@ export class ToolAdapterService {
    *
    * @param hooks 执行钩子
    */
-  getAllTools(hooks?: ToolHooks): AgentTool[] {
+  getAllTools(hooks?: ToolHooks, scope?: { sessionId: string; runId: string }): AgentTool[] {
     const tools: AgentTool[] = [];
     for (const tool of this.registry.getAllInstances()) {
-      tools.push(...this.toAgentTools(tool, hooks));
+      tools.push(...this.toAgentTools(tool, hooks, scope));
     }
     return tools;
   }
@@ -160,7 +161,10 @@ export class ToolAdapterService {
     capability: string,
     params: Record<string, unknown>,
     context: AdapterToolContext,
+    scope?: { sessionId: string; runId: string },
   ): Promise<import('./tool-descriptor').ToolResult> {
-    return this.executor.execute(toolId, capability, params, context as ExtendedToolContext, context.hooks);
+    return this.executor.executeAgent(toolId, capability, params,
+      { ...context, sessionId: scope?.sessionId ?? context.sessionId } as ExtendedToolContext,
+      scope?.runId ?? context.toolCallId);
   }
 }

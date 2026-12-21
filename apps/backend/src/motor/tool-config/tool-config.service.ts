@@ -407,6 +407,21 @@ export class ToolConfigService {
     if (!config || config.id !== id) throw Error('INVALID_CONFIG');
     return { item, config, file };
   }
+  // Project only management fields; never expose provider configuration, paths or credentials.
+  describeRegistration(id: string) {
+    const { item, config } = this.detail(this.loadIndexStrict(), id);
+    return {
+      id, name: item.name, enabled: item.enabled,
+      version: config.version, origin: config.origin, category: config.category,
+      description: config.description,
+      dependencies: config.dependencies?.map(({ id, command, minVersion, required = true }) =>
+        ({ id, command, minVersion, required })) ?? [],
+      capabilities: config.capabilities.map(({ name, description, job }) => ({
+        name, description, version: job?.version, planEnabled: job?.enabled === true,
+      })),
+    };
+  }
+
   private excludedRoots(config: ToolConfig) {
     const dir = config.providerModule && this.resolver.packageDir(config.providerModule, config);
     if (config.providerModule && !dir) throw Error('PACKAGE_NOT_FOUND');

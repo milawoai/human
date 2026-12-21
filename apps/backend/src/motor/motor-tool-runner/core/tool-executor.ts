@@ -1,3 +1,5 @@
+import { ToolInvocationLedger, type InvocationHandle, type ToolCaller } from '../../invocations/tool-invocation-ledger';
+import { registeredPlanToolsSource, StepFailure, ttsSource } from '../../jobs/plan/plan-tools';
 import { MotorResourcePool } from '../../resources/resource-pool.service';
 import type { ResourceLease } from '../../resources/resource.types';
 /**
@@ -71,6 +73,7 @@ export class ToolExecutor {
     private readonly registry: ToolRegistry,
     private readonly gateway: MotorGateway,
     private readonly pool: MotorResourcePool = new MotorResourcePool(),
+    readonly invocations: ToolInvocationLedger = new ToolInvocationLedger(),
   ) {}
 
   /**
@@ -88,6 +91,92 @@ export class ToolExecutor {
     params: Record<string, unknown>,
     context: ToolContext | ExtendedToolContext,
     hooks?: ToolExecutorHooks,
+  ): Promise<ToolResult> {
+    return this.tracked({ principal: 'system' }, toolId, capability, params, context, hooks);
+  }
+
+  // Plan admission is restricted to Owner HTTP. A lease alone never grants an identity.
+  executePlan(toolId: string, capability: string, params: Record<string, unknown>, context: ExtendedToolContext) {
+    return this.tracked({ principal: 'user', jobId: context.sessionId, stepId: context.stepId },
+      toolId, capability, params, context);
+  }
+
+  executeAgent(toolId: string, capability: string, params: Record<string, unknown>,
+    context: ExtendedToolContext, runId: string) {
+    return this.tracked({ principal: 'agent', runId }, toolId, capability, params, context);
+  }
+
+  executeAutomation(ruleId: string, toolId: string, capability: string, params: Record<string, unknown>,
+    context: ToolContext) {
+    if (!ruleId.trim()) throw Error('INVALID_RULE');
+    return this.tracked({ principal: 'automation', ruleId }, toolId, capability, params, context);
+  }
+
+  private async tracked(caller: ToolCaller, toolId: string, capability: string,
+    params: Record<string, unknown>, context: ExtendedToolContext, hooks?: ToolExecutorHooks) {
+    const cap = this.registry.get(toolId)?.descriptor.capabilities.find(c => c.name === capability);
+    const cancellable = cap?.job?.cancellableInFlight === true;
+    return this.invocations.start({
+      caller, toolId, capability, sessionId: context.sessionId, toolCallId: context.toolCallId,
+      signal: context.signal, cancellable,
+    }, handle => this.executeCore(toolId, capability, params,
+      { ...context, signal: cancellable ? handle.signal : context.signal }, handle, hooks)).completion;
+  }
+
+  // Reuse the scalar and audio adapters without creating a Job or accepting a serialized lease.
+  private directTools(handle?: InvocationHandle) {
+    const target: Pick<ToolExecutor, 'executePlan'> = {
+      executePlan: (id, cap, values, context) => {
+        if (!handle) throw Error('INVOCATION_REQUIRED');
+        return this.executeCore(id, cap, values, context, handle);
+      },
+    };
+    return [...ttsSource(this.registry, target), ...registeredPlanToolsSource(this.registry, target)];
+  }
+
+  directCatalog() {
+    return this.directTools().map(({ toolId, version, name, description, inputs, inputMeta, outputs, capabilities }) =>
+      ({ toolId, version, name, description, inputs, inputMeta, outputs,
+        cancellable: capabilities?.cancellableInFlight === true }));
+  }
+
+  submitDirect(body: Record<string, unknown>) {
+    if (!body || typeof body !== 'object' || Object.keys(body).some(k => !['toolId','version','inputs'].includes(k)))
+      throw Error('INVALID_INPUT');
+    const { toolId, version, inputs } = body;
+    const tool = this.directTools().find(t => t.toolId === toolId && t.version === version);
+    if (!tool?.providerInstanceId) throw Error('TOOL_UNAVAILABLE');
+    if (!inputs || typeof inputs !== 'object' || Array.isArray(inputs) ||
+        Object.keys(inputs).length !== Object.keys(tool.inputs).length ||
+        Buffer.byteLength(JSON.stringify(inputs)) > 65536) throw Error('INVALID_INPUT');
+    const values = inputs as Record<string, string | number>;
+    for (const [key, type] of Object.entries(tool.inputs)) {
+      if (!Object.hasOwn(values, key) || typeof values[key] !== type ||
+          (type === 'number' && !Number.isFinite(values[key]))) throw Error('INVALID_INPUT');
+    }
+    const id = tool.providerInstanceId;
+    const capability = tool.toolId.slice(id.length + 1);
+    const cancellable = tool.capabilities?.cancellableInFlight === true;
+    const { invocationId, completion } = this.invocations.start({
+      caller: { principal: 'user' }, toolId: id, capability, cancellable,
+      timeoutMs: cancellable ? tool.timeoutMs : undefined,
+    }, async handle => {
+      try {
+        const selected = this.directTools(handle).find(t => t.toolId === toolId && t.version === version)!;
+        selected.validate?.(values);
+        return { success: true, data: await selected.run(values, handle.id, handle.id, handle.signal) };
+      } catch (error) {
+        const code = error instanceof StepFailure ? error.code : 'EXECUTION_ERROR';
+        return { success: false, error: { code, message: '工具调用失败' } };
+      }
+    });
+    void completion.catch(() => this.logger.error('工具调用账本结算失败 ' + invocationId));
+    return { invocationId };
+  }
+
+  private async executeCore(
+    toolId: string, capability: string, params: Record<string, unknown>,
+    context: ToolContext | ExtendedToolContext, invocation: InvocationHandle, hooks?: ToolExecutorHooks,
   ): Promise<ToolResult> {
     // 查找工具
     const tool = this.registry.get(toolId);
@@ -227,6 +316,7 @@ export class ToolExecutor {
           }
         };
         check();
+        invocation.running();
         await this.gateway.emit(MOTOR_TOPICS.TOOL_STARTED, {
           sessionId, tool: toolId, capability, toolName: tool.descriptor.name, toolCallId,
         });
@@ -311,12 +401,12 @@ export class ToolExecutor {
         sessionId,
         tool: toolId,
         capability,
-        error: errorMessage,
+        error: signal?.aborted ? ToolErrorCodes.CANCELLED : ToolErrorCodes.EXECUTION_ERROR,
         duration: Date.now() - startTime,
         toolCallId,
       });
 
-      this.logger.error(`工具执行失败: ${toolId}.${capability}, ${errorMessage}`);
+      this.logger.error(`工具执行失败: ${toolId}.${capability}`);
 
       const code = signal?.aborted ? ToolErrorCodes.CANCELLED :
         ['RESOURCE_WAIT_TIMEOUT', 'RESOURCE_LEASE_INVALID', 'TOOL_STOPPED'].includes(errorMessage)
@@ -405,13 +495,7 @@ export class ToolExecutor {
   ): Promise<ToolResult> {
     const tool = this.registry.findByCapability(capability);
     if (!tool) {
-      return {
-        success: false,
-        error: {
-          code: ToolErrorCodes.TOOL_NOT_FOUND,
-          message: `未找到支持能力 ${capability} 的工具`,
-        },
-      };
+      return this.execute('', capability, params, context);
     }
 
     return this.execute(tool.descriptor.id, capability, params, context);

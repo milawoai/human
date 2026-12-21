@@ -1,3 +1,5 @@
+import { ToolInvocationController } from '../src/motor/invocations/tool-invocation.controller';
+import { ToolExecutor } from '../src/motor/motor-tool-runner/core/tool-executor';
 import 'reflect-metadata';
 import { pluginFixture } from './job-plugin-fixture';
 import { ToolManagementController } from '../src/motor/tool-config/tool-management.controller';
@@ -43,9 +45,10 @@ export async function jobHttpFixture(real = false, persistedDirectory?: string, 
     let plugin: ReturnType<typeof pluginFixture> | undefined;
     const pluginProviders = withPlugin ? [
       { provide: ToolConfigService, inject: [MotorResourcePool], useFactory(pool: MotorResourcePool) {
-        plugin = pluginFixture(directory, pool);
+        plugin = pluginFixture(directory, pool, source);
         return plugin.config;
       } },
+      { provide: ToolExecutor, inject: [ToolConfigService], useFactory: () => plugin!.executor },
       { provide: MotorToolRunnerService, inject: [ToolConfigService], useFactory() {
         // Expose management operations without starting a second full actor during Nest bootstrap.
         const { motor } = plugin!;
@@ -57,7 +60,7 @@ export async function jobHttpFixture(real = false, persistedDirectory?: string, 
         };
       } },
     ] : [];
-    app = await NestFactory.create({ module: TestRoot, controllers: withPlugin ? [ToolManagementController] : [], imports: [
+    app = await NestFactory.create({ module: TestRoot, controllers: withPlugin ? [ToolManagementController, ToolInvocationController] : [], imports: [
       ...(withPlugin ? [RuntimeModule, MotorResourcesModule] : []),
       { module: TestDatabase, global: true, providers: [{ provide: DataSource, useValue: source }], exports: [DataSource] }, JobsModule,
     ], providers: [...pluginProviders, PiWorkspaceWorkerService, ...(real ? [LlmService, ModelConfigService, ProviderAuthService] : [

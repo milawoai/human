@@ -1,3 +1,5 @@
+import { ToolInvocationLedger } from '../src/motor/invocations/tool-invocation-ledger';
+import { ToolAdapterService } from '../src/motor/motor-tool-runner/core/tool-adapter.service';
 import fs from 'node:fs';
 import { ToolManagementController } from '../src/motor/tool-config/tool-management.controller';
 import { registeredPlanToolsSource } from '../src/motor/jobs/plan/plan-tools';
@@ -706,6 +708,10 @@ async function verifyPluginManagement(
     const initial = await entry();
     assert.equal(initial.enabled, false);
     assert.equal(initial.loaded, false);
+    const detail = (await httpJson(directory + '/' + id, { headers })).body.data;
+    assert.equal(detail.loaded, false);
+    assert.equal(detail.dependencies[0].command, 'jq');
+    assert(!('config' in detail) && !('lifecycle' in detail));
     assert.deepEqual(Object.keys(initial).sort(), ['enabled', 'id', 'loaded', 'name', 'status']);
     assert(Array.isArray((await post('doctor')).data));
     assert.equal(disk(), original);
@@ -817,6 +823,7 @@ async function verifyPluginManagement(
     } finally {
       fs.renameSync = rename;
     }
+    await verifyInvocations(f, headers);
     assert((await post('disable')).success);
     assert.equal(active(), false);
     assert(!registry.has(id));
@@ -851,4 +858,121 @@ async function verifyPluginManagement(
     assert((await pending).success);
     await motor.unloadSingleTool('parallel');
   }
+}
+
+async function verifyInvocations(f: Awaited<ReturnType<typeof jobHttpFixture>>, headers: Record<string, string>) {
+  const { registry, executor, runs, pool, id } = f.plugin!;
+  const base = f.baseUrl + '/runtime/tool-invocations';
+  const get = async (path = '') => (await httpJson(base + path, { headers })).body;
+  const post = async (path: string, body = {}) =>
+    (await httpJson(base + path, { headers, method: 'POST', body: JSON.stringify(body) })).body;
+  const request = { toolId: id + '.items.json', version: '1', inputs: { text: 'hold' } };
+  for (const auth of [{}, { ...headers, origin: 'https://invalid.example' }]) {
+    assert.equal((await httpJson(base, { headers: auth as HeadersInit })).status, 401);
+    assert.equal((await httpJson(base, { headers: auth as HeadersInit, method: 'POST' })).status, 401);
+  }
+  assert.equal((await post('', { ...request, principal: 'system' })).success, false);
+  assert.equal((await post('', { ...request, inputs: { text: 'hold', extra: true } })).success, false);
+  const publicTools = (await get('/tools')).data;
+  assert(publicTools.some((item: any) => item.toolId === request.toolId));
+  assert(!publicTools.some((item: any) => item.toolId.endsWith('.items.count')));
+  const db = jobDatabase(f.source);
+  const jobs = () => db.prepare('SELECT count(*) AS n FROM motor_jobs').get();
+  const before = jobs();
+  const offset = runs().length;
+  const first = (await post('', request)).data.invocationId;
+  await waitUntil(() => runs().length > offset);
+  const live = (await get('/' + first)).data;
+  assert.equal(live.state, 'running');
+  assert.equal(live.principal, 'user');
+  assert(live.elapsedMs >= 0);
+  const next = (await post('', { ...request, inputs: { text: '["private_marker",2]' } })).data.invocationId;
+  await waitUntil(async () => (await get('/' + next)).data.state === 'waiting');
+  assert((await post('/' + first + '/cancel')).success);
+  await waitUntil(async () => (await get('/' + first)).data.state === 'cancelled');
+  assert(runs()[offset].closed && runs()[offset].signal.aborted);
+  await waitUntil(async () => (await get('/' + next)).data.state === 'succeeded');
+  assert.equal((await get('/' + next + '/result')).data.count, 2);
+  assert(!runs()[offset + 1].signal.aborted);
+  assert.deepEqual(jobs(), before);
+  assert.equal(pool.inspect('instance:' + id).activeCount, 0);
+  assert.equal((await post('/' + next + '/cancel')).success, false);
+  const adapter = new ToolAdapterService(executor, registry);
+  const agent = adapter.getAllTools(undefined, { sessionId: 'agent-session', runId: 'agent-run' })
+    .find(t => t.name === request.toolId)!;
+  const reply = await agent.execute('agent-call', { text: '[3]' });
+  assert.equal((reply.details as {count: number}).count, 1);
+  const history = (await get()).data;
+  const record = history.find((item: any) => item.principal === 'agent');
+  assert.equal(record.sessionId, 'agent-session');
+  assert.equal(record.runId, 'agent-run');
+  assert.equal((await get('/' + record.invocationId + '/result')).success, false);
+  assert(history.some((item: any) => item.jobId && item.stepId === 'run'));
+  assert(history.some((item: any) => item.principal === 'system'));
+  // A trusted automation entry point cannot inherit a user result handle.
+  assert((await executor.executeAutomation('rule-1', id, 'items.json', { text: '[1]' },
+    {sessionId: 'automation-session'})).success);
+  const automation = (await get()).data.find((row: any) => row.principal === 'automation');
+  assert.equal(automation.ruleId, 'rule-1');
+  assert.equal((await get('/' + automation.invocationId + '/result')).success, false);
+  assert.equal((await httpJson(base + '/' + next + '/result')).status, 401);
+  assert.equal((await httpJson(base + '/' + first + '/cancel', { method: 'POST' })).status, 401);
+  const held = agent.execute('agent-hold', { text: 'hold' });
+  await waitUntil(async () => (await get()).data.some((r: any) => r.toolCallId === 'agent-hold' && r.state === 'running'));
+  const activeAgent = (await get()).data.find((r: any) => r.toolCallId === 'agent-hold');
+  assert((await post('/' + activeAgent.invocationId + '/cancel')).success);
+  await held;
+  assert(runs().at(-1)?.closed);
+  assert.equal((await get('/' + activeAgent.invocationId)).data.state, 'cancelled');
+  assert.equal((await get('/' + next + '/result')).data.count, 2);
+
+  // Use the shipped video.info manifest but replace network access with a deterministic provider.
+  const video = require('../../../packages/human-tools/yt-dlp-tool/config/yt-dlp.json');
+  const capability = video.capabilities[0];
+  const output = { title: 'offline', uploader: 'fixture', duration: 10, webpageUrl: 'https://example.org/video' };
+  await registry.register({
+    descriptor: { ...video, config: {}, capabilities: [{ ...capability,
+      parametersSchema: capability.parameters, returnsSchema: capability.returns }] },
+    status: 'idle',
+    async execute() { return { success: true, data: output }; },
+  });
+  try {
+    const toolId = video.id + '.' + capability.name;
+    const inputs = { url: 'https://example.org/video?private_marker=1' };
+    const call = (await post('', { toolId, version: capability.job.version, inputs })).data.invocationId;
+    await waitUntil(async () => (await get('/' + call)).data.state === 'succeeded');
+    assert.deepEqual((await get('/' + call + '/result')).data, output);
+    const videoTool = adapter.getAllTools(undefined, {sessionId:'chat',runId:'turn'}).find(t=>t.name === toolId)!;
+    const modelResult = await videoTool.execute('tool-call', inputs);
+    assert.deepEqual(modelResult.details, output);
+    const delegated = (await get()).data.find((item:any) => item.sessionId === 'chat');
+    assert.equal(delegated.principal, 'agent');
+    assert.notEqual(delegated.invocationId, call);
+    assert.equal((await get('/' + delegated.invocationId + '/result')).success, false);
+    assert.deepEqual(jobs(), before);
+  } finally {
+    await registry.unregister(video.id);
+  }
+
+  const rows = db.prepare('SELECT * FROM tool_invocations').all();
+  assert(!JSON.stringify(rows).includes('private_marker'));
+  assert(!JSON.stringify(rows).includes('private trace'));
+  const slow = registry.get(id)!.descriptor.capabilities.find(c => c.name === 'items.json')!.job!;
+  const previous = slow.timeoutMs;
+  try {
+    slow.timeoutMs = 100;
+    const timed = (await post('', request)).data.invocationId;
+    await waitUntil(async () => (await get('/' + timed)).data.state === 'failed');
+    assert.equal((await get('/' + timed)).data.errorCode, 'TIMEOUT');
+    assert(runs().at(-1)?.closed);
+  } finally {
+    slow.timeoutMs = previous;
+  }
+  db.prepare(`UPDATE tool_invocations SET host_pid=2147483647, host_id='lost-host', finished_at=NULL, state='running'
+    WHERE invocation_id=?`).run(first);
+  const reopened = new ToolInvocationLedger(f.source);
+  assert.equal(reopened.get(first).state, 'unknown');
+  assert.equal(reopened.get(next).state, 'succeeded');
+  assert.throws(() => reopened.ownerResult(next), /RESULT_UNAVAILABLE/);
+  console.log('Owner direct and Agent tool ledger, scoped output, targeted child cancellation: PASS');
 }
