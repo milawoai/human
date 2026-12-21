@@ -738,7 +738,7 @@
           "http:GET /runtime/plan-jobs/tools",
           "http:POST /runtime/plan-jobs"
         ],
-        "expansion": "yt-dlp.video.info@1.0 已通过离线替身验证，桌面标量表单已接入，真实站点待回测。"
+        "expansion": "yt-dlp.video.info@1.0 已通过离线替身、桌面标量表单及 2026-12-18 真人 T1–T5 实机回测交付（human-1tr）；后续独立可视化工具中心页面与参数记忆偏好由 human-97b 承接。"
       },
       "user": {
         "summary": "读取单个公开视频的标题、作者、时长和网页地址，不下载视频文件。",
