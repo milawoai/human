@@ -470,7 +470,7 @@ export class ToolRouterService {
         discovery?.success &&
         discovery.data?.tools?.find(
           (t: any) =>
-            ['ready', 'running'].includes(t.status) &&
+            ['ready', 'running', 'unloaded', 'loading', 'releasing'].includes(t.status) &&
             t.capabilities?.includes('router.decide'),
         );
       if (!routerTool) return null;

@@ -503,13 +503,13 @@ export class ToolConfigService {
       const current = this.detail(index, id);
       if (JSON.stringify(current) !== snapshot) throw Error('TOOL_CONFIG_CHANGED');
       const { item, config, file } = current;
-      const loaded = runner.isToolLoaded(id);
+      const registered = runner.isToolRegistered(id);
       if (action === 'enable') {
         if (!item.enabled) {
           item.enabled = true;
           this.commit(index);
         }
-        if (!loaded) {
+        if (!registered) {
           try {
             await runner.loadSingleTool(id);
           } catch (error) {
@@ -528,7 +528,7 @@ export class ToolConfigService {
             this.commit(index);
           }
         } catch (error) {
-          if (loaded) {
+          if (registered) {
             try {
               await runner.loadSingleTool(id);
             } catch {
@@ -573,7 +573,31 @@ export class ToolConfigService {
   /**
    * 将 ToolConfig 转换为 ToolInstance
    */
-  private toToolInstance(config: ToolConfig, builtinProviders: BuiltinToolProvider[] = []): ToolInstance {
+  /** Capture the same immutable registration for discovery and execution. */
+  catalog(providers: BuiltinToolProvider[], only?: string) {
+    const index = only ? this.loadIndexStrict() : this.loadIndex();
+    return index.tools.flatMap(item => {
+      if (!item.enabled || (only && item.id !== only)) return [];
+      try {
+        const config = this.loadToolConfig(item.configFile);
+        if (!config || config.id !== item.id) return [];
+        const descriptor = this.describe(config);
+        if (!this.contractRegistry.validateTool(descriptor).ok) throw Error('INVALID_CONTRACT');
+        const factory = async () => {
+          const provider = config.providerModule ? await this.loadProviderFromModule(
+            config.providerModule, config.providerExport, item.id, config.origin) : undefined;
+          if (config.providerModule && provider?.providerId !== item.id) throw Error('TOOL_UNAVAILABLE');
+          return this.toToolInstance(structuredClone(config), provider ? [provider] : providers);
+        };
+        return [{ descriptor, factory }];
+      } catch {
+        this.logger.warn('跳过无效工具声明 ' + item.id);
+        return [];
+      }
+    });
+  }
+
+  private describe(config: ToolConfig): ToolDescriptor {
     const capabilities: ToolCapability[] = config.capabilities.map((cap) => ({
       name: cap.name,
       description: cap.description,
@@ -622,7 +646,10 @@ export class ToolConfigService {
       : undefined;
 
     // 基础描述符
-    const descriptor: ToolDescriptor = {
+    if (config.idleTtlMs !== undefined && (!Number.isSafeInteger(config.idleTtlMs) ||
+        config.idleTtlMs < 0 || config.idleTtlMs > 2147483647)) throw Error('INVALID_CONFIG');
+    return {
+      idleTtlMs: config.idleTtlMs, keepAlive: config.keepAlive === true,
       id: config.id,
       name: config.name,
       version: config.version,
@@ -643,6 +670,10 @@ export class ToolConfigService {
       dependencies: config.dependencies,
     };
 
+  }
+
+  private toToolInstance(config: ToolConfig, builtinProviders: BuiltinToolProvider[] = []): ToolInstance {
+    const descriptor = this.describe(config);
     // 如果是 builtin 类型，尝试使用 provider
     if (descriptor.type === 'builtin') {
       const provider = builtinProviders.find((p) => p.providerId === descriptor.id);

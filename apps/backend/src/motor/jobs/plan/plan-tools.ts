@@ -104,7 +104,7 @@ export class PlanTools {
 export function ttsSource(registry: ToolRegistry, executor: Pick<ToolExecutor, 'executePlan'> & Partial<Pick<ToolExecutor, 'visible'>>): PlanTool[] {
   const id = 'qwen3-mlx';
   const instance = registry.get(id);
-  if (!instance || !['ready', 'running'].includes(instance.status)) return [];
+  if (!instance || !['ready', 'running', 'unloaded', 'loading', 'releasing'].includes(instance.status)) return [];
   const descriptor = instance.descriptor;
   const capability = 'tts.synthesize';
   if (executor.visible && !executor.visible(id, capability, 'user')) return [];
@@ -168,7 +168,7 @@ function scalarFields(schema: unknown, meta?: NonNullable<PlanTool['inputMeta']>
 export function registeredPlanToolsSource(registry: ToolRegistry, executor: Pick<ToolExecutor, 'executePlan'> & Partial<Pick<ToolExecutor, 'visible'>>): PlanTool[] {
   const tools: PlanTool[] = [];
   for (const instance of registry.getAllInstances()) {
-    if (!['ready', 'running'].includes(instance.status)) continue;
+    if (!['ready', 'running', 'unloaded', 'loading', 'releasing'].includes(instance.status)) continue;
     const { id, name, capabilities } = instance.descriptor;
     for (const cap of capabilities) {
       if (executor.visible && !executor.visible(id, cap.name, 'user')) continue;

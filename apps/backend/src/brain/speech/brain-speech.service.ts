@@ -23,7 +23,7 @@ export class BrainSpeechService {
     try {
       const discovery: any = await invoke('motor.tool.list', { category: 'tts', detailed: true });
       const tool = discovery.success && discovery.data?.tools?.find((t: any) =>
-        ['ready', 'running'].includes(t.status) && t.capabilities?.includes('tts.synthesize'));
+        ['ready', 'running', 'unloaded', 'loading', 'releasing'].includes(t.status) && t.capabilities?.includes('tts.synthesize'));
       if (!tool) throw new Error('没有可用的语音插件，请先启用 TTS 插件');
       const result: any = await invoke('motor.tool.execute', {
         tool: tool.id, capability: 'tts.synthesize', sessionId, signal, interactiveWaitTimeoutMs: 4000,

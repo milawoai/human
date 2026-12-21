@@ -4,6 +4,7 @@
  * 负责模块初始化、工具注册、消息处理
  */
 import { Injectable, Logger, OnModuleInit, OnModuleDestroy, Optional } from '@nestjs/common';
+import { ToolRuntime } from './core/tool-runtime';
 import { ToolRegistry } from './core/tool-registry';
 import { ToolExecutor } from './core/tool-executor';
 import { MotorGateway } from './neural/motor-gateway';
@@ -17,7 +18,10 @@ import {
   AsyncEventSource,
 } from './core/tool-descriptor';
 import type { BusMessage } from '@/neural/interfaces';
-import type { InternalCommandHandler, InternalCommandContext } from '@/neural/neural-http/neural-http.service';
+import type {
+  InternalCommandHandler,
+  InternalCommandContext,
+} from '@/neural/neural-http/neural-http.service';
 import { NeuralHttpService } from '@/neural/neural-http/neural-http.service';
 import { ToolConfigService } from '@/motor/tool-config/tool-config.service';
 import { PiCodingProvider } from './providers/pi-coding-provider';
@@ -83,10 +87,25 @@ export class MotorToolRunnerService implements OnModuleInit, OnModuleDestroy, In
     }
 
     try {
-      const tools = await this.toolConfigService.reload(this.builtinProviders);
-      for (const tool of tools) {
-        // 复用 registerTool：统一走 registry.register + capability 注册 + startEventSource
+      const tools = this.toolConfigService.catalog(this.builtinProviders);
+      for (const { descriptor, factory } of tools) {
+        const tool = new ToolRuntime(
+          descriptor,
+          factory,
+          this.executor.pool,
+          !!descriptor.events?.length || !!descriptor.keepAlive,
+        );
         await this.registerTool(tool);
+        if (this.executor.invocations.processes.paused(descriptor.id)) {
+          await tool.pause();
+        } else if (tool.resident && !this.executor.inspectInstance(descriptor.id).fenced) {
+          try {
+            await tool.use((instance) => this.startEventSource(instance));
+          } catch {
+            tool.status = 'error';
+            this.logger.warn('常驻工具加载失败 ' + descriptor.id);
+          }
+        }
         this.logger.log(`从配置加载工具: ${tool.descriptor.id} (${tool.descriptor.type})`);
       }
       this.logger.log(`配置加载完成，共 ${tools.length} 个工具`);
@@ -95,13 +114,42 @@ export class MotorToolRunnerService implements OnModuleInit, OnModuleDestroy, In
     }
   }
 
+  private async reloadIdleCatalog() {
+    const tools = this.registry.getAllInstances();
+    for (const tool of tools) {
+      const id = tool.descriptor.id;
+      const state = this.executor.inspectInstance(id);
+      if (
+        this.executor.draining.has(id) ||
+        this.executor.hasInFlight(id) ||
+        state.activeCount ||
+        state.interactiveWaitingCount ||
+        state.drainingCount ||
+        state.fenced ||
+        (tool instanceof ToolRuntime && tool.busy())
+      )
+        throw Error('TOOL_BUSY');
+    }
+    for (const tool of tools) this.executor.draining.add(tool.descriptor.id);
+    try {
+      for (const tool of tools) await this.unregisterTool(tool.descriptor.id);
+    } finally {
+      for (const tool of tools) this.executor.draining.delete(tool.descriptor.id);
+    }
+    await this.loadToolsFromConfig();
+  }
+
   async onModuleDestroy(): Promise<void> {
     this.logger.log('Motor Tool Runner 关闭...');
 
     // 清理所有已注册的工具
     const tools = this.registry.listDescriptors();
     for (const tool of tools) {
-      await this.unregisterTool(tool.id);
+      try {
+        await this.unregisterTool(tool.id);
+      } catch {
+        this.logger.warn('工具未确认退出，交由下次对账 ' + tool.id);
+      }
     }
 
     // 兜底：停止所有事件源（unregisterTool 应已停，这里防漏）
@@ -123,17 +171,45 @@ export class MotorToolRunnerService implements OnModuleInit, OnModuleDestroy, In
     this.logger.log(`工具已注册: ${tool.descriptor.id}`);
   }
 
-  isToolLoaded(toolId: string) { return this.registry.has(toolId); }
+  isToolRegistered(toolId: string) {
+    return this.registry.has(toolId);
+  }
+  isToolLoaded(toolId: string) {
+    return this.registry.loaded(toolId);
+  }
+
+  runtimeStatus(id: string) {
+    const tool = this.registry.get(id);
+    const ledger = this.executor.invocations;
+    const instance = tool instanceof ToolRuntime ? tool.current : tool;
+    return {
+      ...ledger.processes.review(id),
+      paused: ledger.processes.paused(id),
+      loaded: this.isToolLoaded(id),
+      status: tool?.status ?? 'unloaded',
+      eventSourceActive: this.eventSources.has(id),
+      ownership: instance?.ownership,
+      calls: ledger.activeFor(id),
+    };
+  }
 
   async loadSingleTool(toolId: string) {
     if (!this.toolConfigService) throw Error('TOOL_CONFIG_UNAVAILABLE');
     if (!toolId) throw Error('INVALID_TOOL_ID');
     if (this.registry.get(toolId)) throw Error('TOOL_ALREADY_LOADED');
-    const [tool] = await this.toolConfigService.reload(this.builtinProviders, toolId);
-    if (!tool || tool.descriptor.id !== toolId) throw Error('TOOL_UNAVAILABLE');
-    if (this.registry.get(toolId)) throw Error('TOOL_ALREADY_LOADED');
+    if (this.executor.inspectInstance(toolId).fenced) throw Error('TOOL_BUSY');
+    const entry = this.toolConfigService.catalog(this.builtinProviders, toolId)[0];
+    if (!entry || entry.descriptor.id !== toolId) throw Error('TOOL_UNAVAILABLE');
+    const tool = new ToolRuntime(
+      entry.descriptor,
+      entry.factory,
+      this.executor.pool,
+      !!entry.descriptor.events?.length || !!entry.descriptor.keepAlive,
+    );
     try {
       await this.registerTool(tool);
+      if (tool.resident) await tool.use((instance) => this.startEventSource(instance));
+      this.executor.invocations.processes.pause(toolId, false);
       return tool;
     } catch (error) {
       if (this.registry.get(toolId) === tool) await this.unregisterTool(toolId);
@@ -142,19 +218,26 @@ export class MotorToolRunnerService implements OnModuleInit, OnModuleDestroy, In
   }
 
   async unloadSingleTool(toolId: string) {
+    const runtime = this.registry.get(toolId);
+    if (this.executor.draining.has(toolId) || (runtime instanceof ToolRuntime && runtime.busy()))
+      throw Error('TOOL_BUSY');
     const state = this.executor.inspectInstance(toolId);
     if (state.activeCount || state.drainingCount || state.fenced || this.executor.hasInFlight(toolId)) {
       throw Error('TOOL_BUSY');
     }
-    const tool = this.registry.get(toolId);
-    if (tool) tool.status = 'stopped';
-    await this.unregisterTool(toolId);
+    if (runtime && !(runtime instanceof ToolRuntime)) runtime.status = 'stopped';
+    this.executor.draining.add(toolId);
+    try {
+      await this.unregisterTool(toolId);
+    } finally {
+      this.executor.draining.delete(toolId);
+    }
   }
 
   async unregisterTool(toolId: string): Promise<void> {
-    this.gateway.unregisterToolCapabilities(toolId);
     await this.stopEventSource(toolId);
     await this.registry.unregister(toolId);
+    this.gateway.unregisterToolCapabilities(toolId);
     this.logger.log(`工具已注销: ${toolId}`);
   }
 
@@ -177,7 +260,8 @@ export class MotorToolRunnerService implements OnModuleInit, OnModuleDestroy, In
       this.eventSources.set(toolId, source);
       this.logger.log(`异步事件源已启动: ${toolId} → motor.tool.${toolId}.event.*`);
     } catch (error) {
-      this.logger.error(`启动事件源失败 ${toolId}: ${error instanceof Error ? error.message : String(error)}`);
+      this.logger.error(`启动事件源失败 ${toolId}`);
+      throw Error('EVENT_SOURCE_FAILED');
     }
   }
 
@@ -188,7 +272,8 @@ export class MotorToolRunnerService implements OnModuleInit, OnModuleDestroy, In
     try {
       await source.stop();
     } catch {
-      /* ignore */
+      this.executor.pool.installFence('event:' + toolId, 'instance:' + toolId, '事件源未确认退出');
+      throw Error('TOOL_BUSY');
     }
     this.eventSources.delete(toolId);
   }
@@ -209,6 +294,55 @@ export class MotorToolRunnerService implements OnModuleInit, OnModuleDestroy, In
 
   // ──────────────────────────────────────────────
   // InternalCommandHandler 实现
+  private async startRuntime(id: string, force = false) {
+    if (this.executor.inspectInstance(id).fenced || this.executor.draining.has(id)) throw Error('TOOL_BUSY');
+    const runtime = this.registry.get(id);
+    if (runtime instanceof ToolRuntime && runtime.busy()) throw Error('TOOL_BUSY');
+    if (runtime instanceof ToolRuntime && runtime.current?.ownership === 'attached' && force)
+      throw Error('ATTACHED_ONLY');
+    const result = await this.handler.handleStart(id, { force });
+    if (result.success) {
+      if (runtime instanceof ToolRuntime && runtime.current && !this.eventSources.has(id))
+        await this.startEventSource(runtime.current);
+      this.executor.invocations.processes.pause(id, false);
+    }
+    return result;
+  }
+
+  private async stopRuntime(id: string, mode?: 'drain' | 'cancel', confirm?: boolean): Promise<ToolResult> {
+    const tool = this.registry.get(id);
+    if (!tool || this.executor.draining.has(id)) throw Error('TOOL_UNAVAILABLE');
+    if (this.executor.inspectInstance(id).fenced) throw Error('TOOL_BUSY');
+    const ledger = this.executor.invocations;
+    const calls = ledger.activeFor(id);
+    const busy = () => ledger.activeFor(id).length > 0 || (tool instanceof ToolRuntime && tool.busy());
+    if (
+      busy() &&
+      mode !== 'drain' &&
+      !(mode === 'cancel' && confirm === true && calls.every((c) => c.cancellable))
+    )
+      return {
+        success: false,
+        data: { calls },
+        error: { code: 'TOOL_BUSY', message: '请确认排空或取消在途调用' },
+      };
+    this.executor.draining.add(id);
+    try {
+      if (mode === 'cancel' && confirm === true) for (const call of calls) ledger.cancel(call.invocationId);
+      const deadline = Date.now() + 30000;
+      while (busy()) {
+        if (Date.now() >= deadline) throw Error('TOOL_BUSY');
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      await this.stopEventSource(id);
+      const result = await this.handler.handleStop(id);
+      if (result.success) ledger.processes.pause(id, true);
+      return result;
+    } finally {
+      this.executor.draining.delete(id);
+    }
+  }
+
   // ──────────────────────────────────────────────
 
   /**
@@ -221,16 +355,21 @@ export class MotorToolRunnerService implements OnModuleInit, OnModuleDestroy, In
   /**
    * 处理内部命令
    */
-  async handleCommand(message: BusMessage, context?: InternalCommandContext): Promise<{ success: boolean; data?: unknown; msg?: string }> {
+  async handleCommand(
+    message: BusMessage,
+    context?: InternalCommandContext,
+  ): Promise<{ success: boolean; data?: unknown; msg?: string }> {
     const owner = context?.transport === 'http' && context.trustedHost === true;
     if (!owner && context?.transport !== 'in-process') return { success: false, msg: 'PERMISSION_DENIED' };
     this.logger.log(`[handleCommand] 收到命令: topic=${message.topic}`);
 
     switch (message.topic) {
       case MOTOR_TOPICS.TOOL_EXECUTE: {
-        const payload = (message.payload && typeof message.payload === 'object' && !Array.isArray(message.payload)
-          ? message.payload
-          : {}) as {
+        const payload = (
+          message.payload && typeof message.payload === 'object' && !Array.isArray(message.payload)
+            ? message.payload
+            : {}
+        ) as {
           tool?: string;
           capability: string;
           parameters?: Record<string, unknown>;
@@ -238,14 +377,17 @@ export class MotorToolRunnerService implements OnModuleInit, OnModuleDestroy, In
           signal?: AbortSignal;
           interactiveWaitTimeoutMs?: number;
         };
-        const result = await this.handler.handleExecute({
-          tool: payload.tool,
-          capability: payload.capability,
-          parameters: payload.parameters,
-          sessionId: payload.sessionId,
-          signal: payload.signal,
-          interactiveWaitTimeoutMs: payload.interactiveWaitTimeoutMs,
-        }, owner);
+        const result = await this.handler.handleExecute(
+          {
+            tool: payload.tool,
+            capability: payload.capability,
+            parameters: payload.parameters,
+            sessionId: payload.sessionId,
+            signal: payload.signal,
+            interactiveWaitTimeoutMs: payload.interactiveWaitTimeoutMs,
+          },
+          owner,
+        );
         return { success: result.success, data: result };
       }
 
@@ -263,29 +405,26 @@ export class MotorToolRunnerService implements OnModuleInit, OnModuleDestroy, In
 
       case MOTOR_TOPICS.TOOL_START: {
         const payload = message.payload as { toolId: string; force?: boolean };
-        const result = await this.handler.handleStart(payload.toolId, { force: payload.force });
+        const result = await this.startRuntime(payload.toolId, payload.force);
         return { success: result.success, data: result };
       }
 
       case MOTOR_TOPICS.TOOL_STOP: {
-        const payload = message.payload as { toolId: string };
-        const result = await this.handler.handleStop(payload.toolId);
+        const payload = message.payload as { toolId: string; mode?: 'drain' | 'cancel'; confirm?: boolean };
+        const result = await this.stopRuntime(payload.toolId, payload.mode, payload.confirm);
         return { success: result.success, data: result };
       }
 
       case MOTOR_TOPICS.TOOL_RESTART: {
         const payload = message.payload as { toolId: string };
-        const result = await this.handler.handleRestart(payload.toolId);
+        if (this.runtimeStatus(payload.toolId).ownership === 'attached') throw Error('ATTACHED_ONLY');
+        const stopped = await this.stopRuntime(payload.toolId);
+        const result = stopped.success ? await this.startRuntime(payload.toolId, true) : stopped;
         return { success: result.success, data: result };
       }
 
       case MOTOR_TOPICS.TOOL_RELOAD: {
-        // 重新加载所有已注册的工具
-        const tools = this.registry.listDescriptors();
-        for (const tool of tools) {
-          await this.registry.unregister(tool.id);
-        }
-        await this.loadToolsFromConfig();
+        await this.reloadIdleCatalog();
         return { success: true, data: { message: '工具配置已重新加载' } };
       }
 
@@ -303,11 +442,7 @@ export class MotorToolRunnerService implements OnModuleInit, OnModuleDestroy, In
           return { success: false, data: result };
         }
         // 同步成功后 reload，让新配置生效
-        const installedTools = this.registry.listDescriptors();
-        for (const tool of installedTools) {
-          await this.registry.unregister(tool.id);
-        }
-        await this.loadToolsFromConfig();
+        await this.reloadIdleCatalog();
         return { success: true, data: result };
       }
 

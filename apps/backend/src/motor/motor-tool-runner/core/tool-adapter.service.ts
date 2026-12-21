@@ -74,6 +74,7 @@ export class ToolAdapterService {
    * @param hooks 执行钩子
    */
   toAgentTools(tool: ToolInstance, hooks?: ToolHooks, scope?: { sessionId: string; runId: string; stopped?: () => void }): AgentTool[] {
+    if (tool.status === 'stopped') return [];
     return tool.descriptor.capabilities.filter(cap => this.executor.visible(tool.descriptor.id,cap.name,'agent')).map(
       (cap) => new AgentToolAdapter(tool, cap, (id, name, params, context) =>
         this.executeTool(id, name, params, context, scope), hooks).createAgentTool()

@@ -18,6 +18,9 @@ export type ToolOrigin = 'core' | 'bundled' | 'installed';
 
 /** 工具状态 */
 export type ToolStatus =
+  | 'unloaded'
+  | 'loading'
+  | 'releasing'
   | 'idle'
   | 'initializing'
   | 'ready'
@@ -105,6 +108,8 @@ export interface ToolLifecycleCommands {
 
 /** 工具描述符 — 工具的元数据 */
 export interface ToolDescriptor {
+  idleTtlMs?: number;
+  keepAlive?: boolean;
  dependencies?: import("../../tool-config/tool-config.types").ToolDependencySpec[];
   /** 工具唯一 ID，如 "cosyvoice-tts" */
   id: string;
@@ -201,6 +206,9 @@ export interface AsyncEventSource {
 
 /** 工具实例 — 运行时工具对象 */
 export interface ToolInstance {
+  /** External services must only be detached, even during shutdown. */
+  ownership?: 'attached' | 'owned';
+  disconnect?(): Promise<void>;
   /** Synchronous, side-effect free literal input validation. Return a stable error code on failure. */
   validate?(capability: string, params: Record<string, unknown>): string | undefined;
   readonly descriptor: ToolDescriptor;

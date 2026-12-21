@@ -3,6 +3,8 @@
  *
  * 管理所有已注册的工具实例，支持生命周期管理和健康检测
  */
+import { identifyProcess, type ToolProcesses } from './tool-processes';
+import { ToolRuntime } from './tool-runtime';
 import { Injectable, Logger } from '@nestjs/common';
 import { ToolInstance, ToolDescriptor, ToolMetadata, ToolLifecycleCommands } from './tool-descriptor';
 import { spawn, ChildProcess } from 'child_process';
@@ -11,6 +13,8 @@ import * as https from 'https';
 
 @Injectable()
 export class ToolRegistry {
+  private custody?: ToolProcesses;
+  bindProcesses(processes: ToolProcesses) { this.custody = processes; }
   private readonly logger = new Logger(ToolRegistry.name);
 
   /** toolId -> ToolInstance */
@@ -58,7 +62,10 @@ export class ToolRegistry {
     }
 
     // 启动健康检测（如果配置了）
-    if (tool.descriptor.healthCheck) {
+    if (tool instanceof ToolRuntime) {
+      tool.onLoaded = () => this.startHealthCheck(tool);
+      tool.onReleasing = () => this.stopHealthCheck(id);
+    } else if (tool.descriptor.healthCheck) {
       this.startHealthCheck(tool);
     } else {
       // 无健康检测的工具（如 builtin/shell），直接标记为 ready
@@ -77,14 +84,16 @@ export class ToolRegistry {
       return;
     }
 
+    if (tool instanceof ToolRuntime) await tool.destroy();
     // 停止健康检测
     this.stopHealthCheck(toolId);
 
     // 停止进程
-    await this.stopProcess(toolId);
+    if (this.processes.has(toolId) && !(await this.stopProcess(toolId))) throw Error('PROCESS_UNCONFIRMED');
 
     // 销毁工具
-    if (tool.destroy) {
+    if (!(tool instanceof ToolRuntime) && tool.ownership === 'attached') await tool.disconnect?.();
+    else if (!(tool instanceof ToolRuntime) && tool.destroy) {
       try {
         await tool.destroy();
       } catch (error) {
@@ -119,6 +128,11 @@ export class ToolRegistry {
   /**
    * 检查工具是否存在
    */
+  loaded(toolId: string) {
+    const tool = this.tools.get(toolId);
+    return tool instanceof ToolRuntime ? !!tool.current : !!tool;
+  }
+
   has(toolId: string): boolean {
     return this.tools.has(toolId);
   }
@@ -206,8 +220,18 @@ export class ToolRegistry {
       return false;
     }
 
+    if (tool instanceof ToolRuntime) {
+      tool.resume();
+      if (!tool.descriptor.lifecycle?.start) {
+        return tool.use(async instance => {
+          if (instance.ownership === 'attached') return !options?.force;
+          if (!instance.start) return true;
+          return (await instance.start(options)).success;
+        });
+      }
+    }
     // 路径 A：工具自提供 start()
-    if (typeof tool.start === 'function') {
+    if (!(tool instanceof ToolRuntime) && typeof tool.start === 'function') {
       this.logger.log(`启动工具(自定义): ${toolId}`);
       try {
         const result = await tool.start(options);
@@ -240,11 +264,13 @@ export class ToolRegistry {
 
       this.logger.log(`启动工具 ${toolId}: ${command}`);
 
+      if (!this.custody || this.processes.has(toolId) || !identifyProcess(process.pid)) return false;
       const child = spawn(command, [], {
+        detached: true,
         shell: true,
         cwd,
         env,
-        stdio: 'pipe',
+        stdio: 'ignore',
       });
 
       child.on('error', (err) => {
@@ -260,6 +286,10 @@ export class ToolRegistry {
       });
 
       this.processes.set(toolId, child);
+      child.once('close', () => {
+        if (this.processes.get(toolId) === child) this.processes.delete(toolId);
+      });
+      if (!this.custody.track(toolId,child)) return false;
       tool.status = 'running';
 
       return true;
@@ -276,6 +306,17 @@ export class ToolRegistry {
    */
   async stopTool(toolId: string): Promise<boolean> {
     const tool = this.tools.get(toolId);
+    if (tool instanceof ToolRuntime) {
+      if (tool.busy()) return false;
+      if (this.processes.has(toolId) && !(await this.stopProcess(toolId))) return false;
+      await tool.pause();
+      return true;
+    }
+    if (tool?.ownership === 'attached') {
+      await tool.disconnect?.();
+      tool.status = 'stopped';
+      return true;
+    }
     if (tool && typeof tool.stop === 'function') {
       this.logger.log(`停止工具(自定义): ${toolId}`);
       try {
@@ -296,7 +337,7 @@ export class ToolRegistry {
    * 重启工具
    */
   async restartTool(toolId: string): Promise<boolean> {
-    await this.stopTool(toolId);
+    if (!(await this.stopTool(toolId))) return false;
     return this.startTool(toolId, { force: true });
   }
 
@@ -348,29 +389,8 @@ export class ToolRegistry {
       return false;
     }
 
-    const tool = this.tools.get(toolId);
-    const lifecycle = tool?.descriptor.lifecycle;
-
-    try {
-      // 先尝试优雅关闭
-      if (lifecycle?.stop) {
-        const stopCommand = this.resolveCommand(lifecycle.stop, tool?.descriptor.config || {});
-        spawn(stopCommand, { shell: true });
-        // 等待一段时间让进程优雅退出
-        await new Promise((resolve) => setTimeout(resolve, 1000));
-      }
-
-      // 强制 kill
-      if (!child.killed) {
-        child.kill('SIGKILL');
-      }
-
-      this.processes.delete(toolId);
-      return true;
-    } catch (error) {
-      this.logger.error(`停止工具 ${toolId} 失败: ${error}`);
-      return false;
-    }
+    if (!this.custody) return false;
+    return this.custody.stop(toolId, child);
   }
 
   /**
@@ -378,7 +398,7 @@ export class ToolRegistry {
    */
   private startHealthCheck(tool: ToolInstance): void {
     const healthCheck = tool.descriptor.healthCheck;
-    if (!healthCheck) return;
+    if (!healthCheck || this.healthCheckTimers.has(tool.descriptor.id)) return;
 
     const intervalMs = healthCheck.intervalMs || 30000;
     const maxRetries = healthCheck.maxRetries || 3;
@@ -387,6 +407,7 @@ export class ToolRegistry {
       try {
         const toolId = tool.descriptor.id;
         const isHealthy = await this.checkHealth(toolId, healthCheck);
+        if (this.healthCheckTimers.get(toolId) !== timer) return;
 
         if (isHealthy) {
           this.failureCount.set(toolId, 0);
@@ -409,6 +430,7 @@ export class ToolRegistry {
       }
     }, intervalMs);
 
+    timer.unref();
     this.healthCheckTimers.set(tool.descriptor.id, timer);
   }
 
@@ -466,8 +488,11 @@ export class ToolRegistry {
         case 'command': {
           if (!config.command) return resolve(false);
           const child = spawn(config.command, { shell: true });
+          const identity = child.pid && identifyProcess(child.pid);
           const timeout = setTimeout(() => {
-            if (!child.killed) {
+            const current = child.pid && identifyProcess(child.pid);
+            if (identity && current && identity.startTime === current.startTime && identity.pgid === current.pgid &&
+                child.exitCode === null && child.signalCode === null && !child.killed) {
               child.kill('SIGKILL');
             }
             resolve(false);

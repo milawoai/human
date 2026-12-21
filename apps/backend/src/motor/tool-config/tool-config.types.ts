@@ -87,6 +87,8 @@ export interface ToolInterfaceConfig {
  * 工具详情配置 — tools/*.json 的结构
  */
 export interface ToolConfig {
+  idleTtlMs?: number;
+  keepAlive?: boolean;
  dependencies?: ToolDependencySpec[];
   id: string;
   name: string;

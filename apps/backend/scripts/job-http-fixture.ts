@@ -54,6 +54,9 @@ export async function jobHttpFixture(real = false, persistedDirectory?: string, 
         const { motor } = plugin!;
         return {
           getRegistry: motor.getRegistry.bind(motor),
+          runtimeStatus: motor.runtimeStatus.bind(motor),
+          getExecutor: motor.getExecutor.bind(motor),
+          isToolRegistered: motor.isToolRegistered.bind(motor),
           isToolLoaded: motor.isToolLoaded.bind(motor),
           loadSingleTool: (id: string) => motor.loadSingleTool(id),
           unloadSingleTool: (id: string) => motor.unloadSingleTool(id),

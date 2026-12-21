@@ -201,7 +201,7 @@ async function smoke() {
       svc,
     );
     const tool = await runner.loadSingleTool(toolId);
-    await runner.registerTool({ ...tool, descriptor: { ...tool.descriptor, id: 'other' } });
+    await runner.registerTool({ status: 'idle', execute: tool.execute.bind(tool), descriptor: { ...tool.descriptor, id: 'other' } });
     assert.equal((await tool.execute('items.count', { items: [1, 2] }, {} as any)).data, 2);
     const inspect = pool.inspect.bind(pool);
     for (const flag of ['activeCount', 'drainingCount', 'fenced']) {

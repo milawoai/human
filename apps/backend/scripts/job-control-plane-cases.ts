@@ -746,7 +746,11 @@ async function verifyPluginManagement(
     }
     assert((await post('enable')).success);
     assert.equal(active(), true);
-    assert.equal((await entry()).loaded, true);
+    assert.equal((await entry()).loaded, false);
+    assert.equal((await entry()).status, 'unloaded');
+    assert.equal((await httpJson(url + 'runtime')).status, 401);
+    assert.equal((await httpJson(url + 'runtime/acknowledge', {method:'POST'})).status, 401);
+    assert.equal((await httpJson(url + 'runtime', {headers})).body.data.loaded, false);
     assert.equal((await entry()).enabled, true);
     const listed = await catalog();
     assert.equal(listed.description, '统计 JSON 列表');
@@ -797,6 +801,7 @@ async function verifyPluginManagement(
       { sessionId: 'jq', signal: abort.signal },
     );
     await waitUntil(() => runs().length === 1);
+    assert.equal((await entry()).loaded, true);
     await busy();
     abort.abort();
     await running;
@@ -1116,7 +1121,10 @@ async function verifyInvocations(f: Awaited<ReturnType<typeof jobHttpFixture>>, 
   }
   db.prepare(`UPDATE tool_invocations SET host_pid=2147483647, host_id='lost-host', finished_at=NULL, state='running'
     WHERE invocation_id=?`).run(first);
+  db.prepare(`UPDATE tool_invocations SET host_pid=?, host_start_time='previous-start', host_id='reused-host',
+    finished_at=NULL, state='running' WHERE invocation_id=?`).run(process.pid,activeAgent.invocationId);
   const reopened = new ToolInvocationLedger(f.source);
+  assert.equal(reopened.get(activeAgent.invocationId).state,'unknown');
   assert.equal(reopened.get(first).state, 'unknown');
   assert.equal(reopened.get(next).state, 'succeeded');
   assert.throws(() => reopened.ownerResult(next), /RESULT_UNAVAILABLE/);

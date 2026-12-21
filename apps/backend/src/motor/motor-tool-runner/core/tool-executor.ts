@@ -13,6 +13,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import type { BeforeToolCallContext, AfterToolCallContext } from '@earendil-works/pi-agent-core';
 import type { AgentToolResult, AgentToolUpdateCallback } from '@earendil-works/pi-agent-core';
 import type { TextContent, ImageContent } from '@earendil-works/pi-ai';
+import { ToolRuntime } from './tool-runtime';
 import { ToolRegistry } from './tool-registry';
 import { MotorGateway } from '../neural/motor-gateway';
 import {
@@ -60,6 +61,7 @@ export interface ExtendedToolContext extends ToolContext {
 @Injectable()
 export class ToolExecutor {
   // Explicit resource claims can omit instance:<id>. Keep the provider alive until execute settles.
+  readonly draining = new Set<string>();
   private readonly executing = new Map<string, number>();
 
   hasInFlight(id: string) { return this.executing.has(id); }
@@ -73,9 +75,12 @@ export class ToolExecutor {
   constructor(
     private readonly registry: ToolRegistry,
     private readonly gateway: MotorGateway,
-    private readonly pool: MotorResourcePool = new MotorResourcePool(),
+    readonly pool: MotorResourcePool = new MotorResourcePool(),
     readonly invocations: ToolInvocationLedger = new ToolInvocationLedger(),
-  ) {}
+  ) {
+    this.registry.bindProcesses?.(this.invocations.processes);
+    this.invocations.processes.reconcile(this.pool);
+  }
 
   /**
    * 执行工具能力
@@ -227,7 +232,7 @@ export class ToolExecutor {
     }
 
     // 检查工具是否就绪
-    if (tool.status !== 'ready' && tool.status !== 'running') {
+    if (this.draining.has(toolId) || !['ready','running','unloaded','loading','releasing'].includes(tool.status)) {
       const result: ToolResult = {
         success: false,
         error: {
@@ -326,6 +331,7 @@ export class ToolExecutor {
     }
 
     const { resourceLeases, interactiveWaitTimeoutMs, stepId, ...pluginContext } = extendedContext;
+    const unpin = tool instanceof ToolRuntime ? tool.pin() : undefined;
     const requirements = capabilityDef.resources ?? [{ key: 'instance:' + toolId }];
     let acquired: ResourceLease[] = [];
     let started = false;
@@ -336,9 +342,16 @@ export class ToolExecutor {
         for (const lease of acquired) this.pool.markDraining(lease);
       };
       try {
+        if (this.inspectInstance(toolId).fenced) throw Error('RESOURCE_WAIT_TIMEOUT');
         const decision = this.invocations.policy.authorize(tool.descriptor, capabilityDef,
           invocation.caller, sessionId, params, invocation.signal);
         const verifyGrant = typeof decision === 'function' ? decision : await decision;
+        if (tool instanceof ToolRuntime) {
+          invocation.signal.throwIfAborted();
+          await tool.prepare();
+          invocation.signal.throwIfAborted();
+          verifyGrant();
+        }
         if (resourceLeases === undefined) {
           acquired = await this.pool.acquireInteractiveAll(requirements,
             { class: 'interactive', ownerId: sessionId, label: tool.descriptor.name },
@@ -347,7 +360,8 @@ export class ToolExecutor {
         const check = () => {
           verifyGrant();
           invocation.signal.throwIfAborted();
-          if (this.registry.get(toolId) !== tool || !['ready', 'running'].includes(tool.status)) {
+          if (this.inspectInstance(toolId).fenced) throw Error('RESOURCE_WAIT_TIMEOUT');
+          if (this.registry.get(toolId) !== tool || !['ready','running','unloaded','loading','releasing'].includes(tool.status)) {
             throw new Error('TOOL_STOPPED');
           }
           if (resourceLeases !== undefined && !this.pool.covers(resourceLeases, requirements, sessionId, stepId)) {
@@ -377,6 +391,7 @@ export class ToolExecutor {
         signal?.removeEventListener('abort', markStopping);
         // Borrowed leases are released by the plan runner after its own execution settles.
         for (const lease of acquired) this.pool.release(lease);
+        unpin?.();
       }
 
       // 调用时出参校验：契约 Schema（强制基线）+ manifest Schema（补充约束）。

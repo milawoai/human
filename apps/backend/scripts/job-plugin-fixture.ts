@@ -30,7 +30,7 @@ export function pluginFixture(base: string, pool = new MotorResourcePool(), sour
   const executor = new ToolExecutor(registry, gateway, pool, new ToolInvocationLedger(source));
   const motor = new MotorToolRunnerService(registry, executor, gateway, new ToolHandler(executor,registry), null!, null!, null!, config);
   const runs = () =>
-    (registry.get(id) as any).runs as {
+    ((registry.get(id) as any)?.current?.runs ?? []) as {
       pid: number;
       signal: AbortSignal;
       closed: boolean;

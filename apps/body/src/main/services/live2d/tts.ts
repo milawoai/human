@@ -33,7 +33,7 @@ export async function requestTtsSynthesis(
     Array.isArray(tools) &&
     tools.find(
       (item: any) =>
-        ['ready', 'running'].includes(item.status) && item.capabilities?.includes('tts.synthesize')
+        ['ready', 'running', 'unloaded', 'loading', 'releasing'].includes(item.status) && item.capabilities?.includes('tts.synthesize')
     )
   if (!tool) throw new Error('没有可用的语音插件，请先启用 TTS 插件')
 

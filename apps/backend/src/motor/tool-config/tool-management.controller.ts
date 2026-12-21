@@ -19,7 +19,7 @@ export class ToolManagementController {
       const registry = this.runner.getRegistry();
       return this.config.loadIndexStrict().tools.map(({ id, name, enabled }) => {
         const instance = registry.get(id);
-        return { id, name, enabled, loaded: !!instance, status: instance?.status ?? 'unloaded' };
+        return { id, name, enabled, loaded: registry.loaded(id), status: instance?.status ?? 'unloaded' };
       });
     });
   }
@@ -29,8 +29,19 @@ export class ToolManagementController {
     return this.ownerOperation(req, () => {
       const detail = this.config.describeRegistration(id);
       const instance = this.runner.getRegistry().get(id);
-      return { ...detail, loaded: !!instance, status: instance?.status ?? 'unloaded' };
+      return { ...detail, loaded: this.runner.getRegistry().loaded(id), status: instance?.status ?? 'unloaded' };
     });
+  }
+
+  @Get(':id/runtime')
+  runtimeStatus(@Req() req: Request, @Param('id') id: string) {
+    return this.ownerOperation(req, () => this.runner.runtimeStatus(id));
+  }
+
+  @Post(':id/runtime/acknowledge')
+  @HttpCode(200)
+  acknowledge(@Req() req: Request, @Param('id') id: string) {
+    return this.ownerOperation(req, () => this.runner.getExecutor().invocations.processes.acknowledge(id,req.body?.confirm));
   }
 
   @Post(':id/register')

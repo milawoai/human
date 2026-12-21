@@ -1,3 +1,4 @@
+import { ToolProcesses, identifyProcess } from '../motor-tool-runner/core/tool-processes';
 import { Injectable, Optional } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
 import Sqlite from 'better-sqlite3';
@@ -74,6 +75,8 @@ const columns = `invocation_id AS invocationId, principal, tool_id AS toolId, ca
 @Injectable()
 export class ToolInvocationLedger {
   readonly policy: ToolPolicy;
+  readonly processes: ToolProcesses;
+  private hostStart?: string;
   private readonly db: Sqlite.Database;
   private readonly ownsConnection: boolean;
   private readonly active = new Map<string, Active>();
@@ -88,6 +91,7 @@ export class ToolInvocationLedger {
     // Standalone Motor tests don't boot TypeORM. The application shares motor.db with Jobs.
     this.ownsConnection = !source;
     this.db = source ? jobDatabase(source) : new Sqlite(':memory:');
+    this.processes = new ToolProcesses(this.db, this.scope);
     this.policy = new ToolPolicy(this.db, this.scope);
     this.db.exec(`CREATE TABLE IF NOT EXISTS tool_invocations (
       invocation_id TEXT PRIMARY KEY, scope_key TEXT NOT NULL, host_id TEXT NOT NULL, host_pid INTEGER NOT NULL,
@@ -97,28 +101,33 @@ export class ToolInvocationLedger {
     );
     CREATE INDEX IF NOT EXISTS tool_invocations_history ON tool_invocations(scope_key, started_at DESC);
     CREATE INDEX IF NOT EXISTS tool_invocations_active ON tool_invocations(scope_key, host_id) WHERE finished_at IS NULL;`);
-    const fields = this.db.pragma('table_info(tool_invocations)') as {name:string}[];
-    for (const field of ['completed','total']) {
-      if (!fields.some(column => column.name === field))
+    const fields = this.db.pragma('table_info(tool_invocations)') as { name: string }[];
+    for (const field of ['completed', 'total']) {
+      if (!fields.some((column) => column.name === field))
         this.db.exec('ALTER TABLE tool_invocations ADD COLUMN ' + field + ' INTEGER');
     }
+    if (!fields.some((column) => column.name === 'host_start_time'))
+      this.db.exec('ALTER TABLE tool_invocations ADD COLUMN host_start_time TEXT');
     const pending = this.db
       .prepare(
-        'SELECT DISTINCT host_id, host_pid FROM tool_invocations WHERE scope_key=? AND finished_at IS NULL',
+        'SELECT DISTINCT host_id, host_pid, host_start_time FROM tool_invocations WHERE scope_key=? AND finished_at IS NULL',
       )
-      .all(this.scope) as { host_id: string; host_pid: number }[];
+      .all(this.scope) as { host_id: string; host_pid: number; host_start_time: string | null }[];
     for (const row of pending) {
       try {
+        if (row.host_id === runtimeIdentity.instanceId && row.host_pid === process.pid) continue;
         process.kill(row.host_pid, 0);
+        const identity = identifyProcess(row.host_pid);
+        if (identity && identity.startTime === row.host_start_time) continue;
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') continue;
-        this.db
-          .prepare(
-            `UPDATE tool_invocations SET state='unknown', finished_at=?, error_code='HOST_LOST'
-          WHERE host_id=? AND finished_at IS NULL`,
-          )
-          .run(Date.now(), row.host_id);
+        if (!['ESRCH', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? '')) continue;
       }
+      this.db
+        .prepare(
+          `UPDATE tool_invocations SET state='unknown', finished_at=?, error_code='HOST_LOST'
+          WHERE scope_key=? AND host_id=? AND finished_at IS NULL`,
+        )
+        .run(Date.now(), this.scope, row.host_id);
     }
   }
 
@@ -138,6 +147,16 @@ export class ToolInvocationLedger {
     }
   }
 
+  activeFor(toolId: string) {
+    return this.db
+      .prepare(
+        `SELECT ${columns} FROM tool_invocations
+      WHERE scope_key=? AND tool_id=? AND finished_at IS NULL ORDER BY started_at`,
+      )
+      .all(Date.now(), this.scope, toolId)
+      .map((row) => this.view(row));
+  }
+
   cancel(id: string) {
     const entry = this.active.get(id);
     if (!entry) throw Error('INVOCATION_NOT_ACTIVE');
@@ -152,7 +171,10 @@ export class ToolInvocationLedger {
     if (!row) throw Error('INVOCATION_NOT_FOUND');
     const record = row as InvocationRow;
     const active = this.active.get(record.invocationId);
-    return { ...record, cancellable: !!active && !active.job && (!active.dispatched || active.cancellable) && !active.stopping };
+    return {
+      ...record,
+      cancellable: !!active && !active.job && (!active.dispatched || active.cancellable) && !active.stopping,
+    };
   }
 
   list() {
@@ -196,7 +218,9 @@ export class ToolInvocationLedger {
     const caller = request.caller;
     const jobId = caller.principal === 'user' ? caller.jobId : undefined;
     const entry: Active = {
-      dispatched: false, request, controller: new AbortController(),
+      dispatched: false,
+      request,
+      controller: new AbortController(),
       cancellable: request.cancellable,
       job: !!jobId,
     };
@@ -204,7 +228,7 @@ export class ToolInvocationLedger {
       .prepare(
         `INSERT INTO tool_invocations
       (invocation_id,scope_key,host_id,host_pid,principal,tool_id,capability,session_id,run_id,rule_id,
-       tool_call_id,job_id,step_id,state,started_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'waiting',?)`,
+       tool_call_id,job_id,step_id,state,started_at,host_start_time) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'waiting',?,?)`,
       )
       .run(
         id,
@@ -221,6 +245,7 @@ export class ToolInvocationLedger {
         jobId ?? null,
         caller.principal === 'user' ? (caller.stepId ?? null) : null,
         Date.now(),
+        (this.hostStart ??= identifyProcess(process.pid)?.startTime ?? ''),
       );
     this.active.set(id, entry);
     const abort = () => this.stop(id, 'cancelled');
@@ -232,10 +257,20 @@ export class ToolInvocationLedger {
       id,
       signal: entry.controller.signal,
       progress: (completed: number, total: number) => {
-        if (!this.active.has(id) || !Number.isSafeInteger(completed) || !Number.isSafeInteger(total) ||
-            completed < 0 || total < completed) return;
-        this.db.prepare(`UPDATE tool_invocations SET completed=?, total=? WHERE invocation_id=?
-          AND (completed IS NULL OR completed<=?) AND finished_at IS NULL`).run(completed,total,id,completed);
+        if (
+          !this.active.has(id) ||
+          !Number.isSafeInteger(completed) ||
+          !Number.isSafeInteger(total) ||
+          completed < 0 ||
+          total < completed
+        )
+          return;
+        this.db
+          .prepare(
+            `UPDATE tool_invocations SET completed=?, total=? WHERE invocation_id=?
+          AND (completed IS NULL OR completed<=?) AND finished_at IS NULL`,
+          )
+          .run(completed, total, id, completed);
       },
       running: () => {
         // No await between the final withdrawal check and the dispatch transition.
@@ -265,7 +300,11 @@ export class ToolInvocationLedger {
           success: false,
           error: {
             code: timedOut ? 'TOOL_TIMEOUT' : entry.veto ? 'USER_STOPPED' : 'CANCELLED',
-            message: timedOut ? '工具调用超时' : entry.veto ? '用户已停止，已完成的操作不会自动撤销' : '工具调用已取消',
+            message: timedOut
+              ? '工具调用超时'
+              : entry.veto
+                ? '用户已停止，已完成的操作不会自动撤销'
+                : '工具调用已取消',
           },
         };
       }

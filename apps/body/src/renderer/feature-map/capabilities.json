@@ -565,6 +565,9 @@
           "apps/backend/src/motor/tool-config/tool-management.controller.ts",
           "apps/backend/src/motor/invocations/tool-invocation.controller.ts",
           "apps/backend/src/motor/invocations/tool-invocation-ledger.ts",
+          "apps/backend/src/motor/motor-tool-runner/core/tool-runtime.ts",
+          "apps/backend/src/motor/motor-tool-runner/core/tool-processes.ts",
+          "apps/backend/scripts/tool-runtime-smoke.ts",
           "apps/backend/scripts/job-control-plane-cases.ts",
           "apps/backend/scripts/tool-plugin-smoke.ts",
           "apps/backend/src/motor/motor-tool-runner/core/tool-descriptor.ts"
@@ -574,6 +577,8 @@
           "topic:motor.tool.install",
           "http:GET /runtime/tools",
           "http:GET /runtime/tools/:id",
+          "http:GET /runtime/tools/:id/runtime",
+          "http:POST /runtime/tools/:id/runtime/acknowledge",
           "http:GET /runtime/tool-invocations/grants",
           "http:POST /runtime/tool-invocations/grants",
           "http:GET /runtime/tool-invocations/approvals",
@@ -594,7 +599,7 @@
         "expansion": "扩展范围待确认"
       },
       "user": {
-        "summary": "开发者可以预检、登记、体检、启停和移除工具包。桌面宿主可通过认证接口按能力授权、审批、直调和停止。排队中的直调可撤回，执行后仅部分工具支持取消。手动停止后，同一轮对话或自动化触发不能自动重试。",
+        "summary": "开发者可以预检、登记、体检、启停和移除工具包。已启用工具可在首次调用时加载，空闲后释放运行体，目录仍可查询。桌面宿主可通过认证接口按能力授权、审批、直调和停止。排队中的直调可撤回，执行后仅部分工具支持取消。手动停止后，同一轮对话或自动化触发不能自动重试。",
         "entry": "在工程根目录运行 node scripts/tool-plugin.mjs preflight <包目录> --tool <工具 ID>。",
         "limits": "需要工程依赖和已准备好的插件包。首次登记默认禁用，启用前需自行审查代码并准备依赖。命令行更改需重启后端。托管宿主可通过认证接口即时启停和移除，工具忙时拒绝停用或移除。受控写入需选择已有目录或普通文件。开启后台历史自动清理后，已结束的停止记录按保留天数清理。"
       }
