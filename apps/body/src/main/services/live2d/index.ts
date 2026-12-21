@@ -6,8 +6,7 @@ import {
 } from '@shared/live2dPerformance'
 import { getLive2DPetModelsResponse } from '@shared/live2dPetModels'
 import { WindowManager } from '../../windowManager'
-import { neuralTrigger } from '../neural/impl/neural-http'
-import { requestTtsSynthesis } from './tts'
+import { synthesizePreview } from '../backend-lifecycle'
 import { SpeechPlaybackGate } from '../../../shared/speech-playback'
 import type { SpeechPlaybackTicket } from '../../../shared/speech-playback'
 
@@ -20,7 +19,7 @@ export const isSpeechPlaybackCurrent = async (ticket: SpeechPlaybackTicket) => (
 
 export const synthesizeTts = async (params: { text: string }) => {
   try {
-    return { success: true, data: await requestTtsSynthesis(params?.text, neuralTrigger) }
+    return { success: true, data: await synthesizePreview(params?.text) }
   } catch (error) {
     const code = (error as { code?: string })?.code
     return {

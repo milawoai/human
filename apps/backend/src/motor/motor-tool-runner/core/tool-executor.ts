@@ -1,3 +1,4 @@
+import { digest } from '../../policy/tool-policy';
 import { ToolInvocationLedger, type InvocationHandle, type ToolCaller } from '../../invocations/tool-invocation-ledger';
 import { registeredPlanToolsSource, StepFailure, ttsSource } from '../../jobs/plan/plan-tools';
 import { MotorResourcePool } from '../../resources/resource-pool.service';
@@ -95,6 +96,29 @@ export class ToolExecutor {
     return this.tracked({ principal: 'system' }, toolId, capability, params, context, hooks);
   }
 
+  visible(id: string, name: string, actor: ToolCaller['principal']) {
+    const t = this.registry.get(id)?.descriptor;
+    const c = t?.capabilities.find(cap => cap.name === name);
+    return !!t && !!c && this.invocations.policy.grant(t,c,actor).mode !== 'deny';
+  }
+
+  grants() {
+    return this.registry.getAllInstances().flatMap(({descriptor:t}) =>
+      t.capabilities.map(c => this.invocations.policy.describe(t,c)));
+  }
+
+  updateGrant(body: Record<string,unknown>) {
+    const t = this.registry.get(String(body?.toolId))?.descriptor;
+    const c = t?.capabilities.find(cap => cap.name === body?.capability);
+    if (!t || !c || t.version !== body.version) throw Error('INVALID_INPUT');
+    return this.invocations.policy.set(t,c,body.principal as ToolCaller['principal'],
+      body.mode as 'allow'|'ask'|'deny',body.directory as string|undefined);
+  }
+
+  executeOwner(id:string, capability:string, params:Record<string,unknown>, context:ExtendedToolContext) {
+    return this.tracked({principal:'user'},id,capability,params,context);
+  }
+
   // Plan admission is restricted to Owner HTTP. A lease alone never grants an identity.
   executePlan(toolId: string, capability: string, params: Record<string, unknown>, context: ExtendedToolContext) {
     return this.tracked({ principal: 'user', jobId: context.sessionId, stepId: context.stepId },
@@ -117,6 +141,7 @@ export class ToolExecutor {
     const cap = this.registry.get(toolId)?.descriptor.capabilities.find(c => c.name === capability);
     const cancellable = cap?.job?.cancellableInFlight === true;
     return this.invocations.start({
+      argsDigest: digest(params), ownerBridge: caller.principal === 'user' && !caller.jobId,
       caller, toolId, capability, sessionId: context.sessionId, toolCallId: context.toolCallId,
       signal: context.signal, cancellable,
     }, handle => this.executeCore(toolId, capability, params,
@@ -124,14 +149,16 @@ export class ToolExecutor {
   }
 
   // Reuse the scalar and audio adapters without creating a Job or accepting a serialized lease.
-  private directTools(handle?: InvocationHandle) {
+  private directTools(handle?: InvocationHandle, interactiveWaitTimeoutMs = 30000) {
     const target: Pick<ToolExecutor, 'executePlan'> = {
       executePlan: (id, cap, values, context) => {
         if (!handle) throw Error('INVOCATION_REQUIRED');
-        return this.executeCore(id, cap, values, context, handle);
+        return this.executeCore(id, cap, values, { ...context, interactiveWaitTimeoutMs }, handle);
       },
     };
-    return [...ttsSource(this.registry, target), ...registeredPlanToolsSource(this.registry, target)];
+    return [...ttsSource(this.registry, target), ...registeredPlanToolsSource(this.registry, target)]
+      .filter(t => !!t.providerInstanceId && this.visible(t.providerInstanceId,
+        t.toolId.slice(t.providerInstanceId.length + 1), 'user'));
   }
 
   directCatalog() {
@@ -144,6 +171,9 @@ export class ToolExecutor {
     if (!body || typeof body !== 'object' || Object.keys(body).some(k => !['toolId','version','inputs'].includes(k)))
       throw Error('INVALID_INPUT');
     const { toolId, version, inputs } = body;
+    if (typeof toolId === 'string' && this.registry.getAllInstances().some(({descriptor:t}) =>
+      t.capabilities.some(c => toolId === t.id + '.' + c.name && !this.visible(t.id,c.name,'user'))))
+      throw Error('PERMISSION_DENIED');
     const tool = this.directTools().find(t => t.toolId === toolId && t.version === version);
     if (!tool?.providerInstanceId) throw Error('TOOL_UNAVAILABLE');
     if (!inputs || typeof inputs !== 'object' || Array.isArray(inputs) ||
@@ -162,7 +192,7 @@ export class ToolExecutor {
       timeoutMs: cancellable ? tool.timeoutMs : undefined,
     }, async handle => {
       try {
-        const selected = this.directTools(handle).find(t => t.toolId === toolId && t.version === version)!;
+        const selected = this.directTools(handle, Math.min(tool.timeoutMs ?? 60000, 30000)).find(t => t.toolId === toolId && t.version === version)!;
         selected.validate?.(values);
         return { success: true, data: await selected.run(values, handle.id, handle.id, handle.signal) };
       } catch (error) {
@@ -301,12 +331,16 @@ export class ToolExecutor {
         for (const lease of acquired) this.pool.markDraining(lease);
       };
       try {
+        const decision = this.invocations.policy.authorize(tool.descriptor, capabilityDef,
+          invocation.caller, sessionId, params, invocation.signal);
+        const verifyGrant = typeof decision === 'function' ? decision : await decision;
         if (resourceLeases === undefined) {
           acquired = await this.pool.acquireInteractiveAll(requirements,
             { class: 'interactive', ownerId: sessionId, label: tool.descriptor.name },
             { timeoutMs: interactiveWaitTimeoutMs ?? 4000, signal });
         }
         const check = () => {
+          verifyGrant();
           signal?.throwIfAborted();
           if (this.registry.get(toolId) !== tool || !['ready', 'running'].includes(tool.status)) {
             throw new Error('TOOL_STOPPED');
@@ -327,7 +361,7 @@ export class ToolExecutor {
         this.executing.set(toolId, (this.executing.get(toolId) ?? 0) + 1);
         try {
           result = await tool.execute(capability, params, {
-            ...pluginContext, publicBaseUrl: extendedContext.publicBaseUrl ?? this.publicBaseUrl,
+            ...pluginContext, reportProgress: invocation.progress, publicBaseUrl: extendedContext.publicBaseUrl ?? this.publicBaseUrl,
           });
         } finally {
           const remaining = this.executing.get(toolId)! - 1;
@@ -409,7 +443,7 @@ export class ToolExecutor {
       this.logger.error(`工具执行失败: ${toolId}.${capability}`);
 
       const code = signal?.aborted ? ToolErrorCodes.CANCELLED :
-        ['RESOURCE_WAIT_TIMEOUT', 'RESOURCE_LEASE_INVALID', 'TOOL_STOPPED'].includes(errorMessage)
+        ['USER_STOPPED','PERMISSION_DENIED','RESOURCE_WAIT_TIMEOUT', 'RESOURCE_LEASE_INVALID', 'TOOL_STOPPED'].includes(errorMessage)
           ? errorMessage : ToolErrorCodes.EXECUTION_ERROR;
       const friendlyMessages: Record<string, string> = {
         RESOURCE_WAIT_TIMEOUT: '工具所需资源正被其他任务占用，等待超时，请稍后再试',

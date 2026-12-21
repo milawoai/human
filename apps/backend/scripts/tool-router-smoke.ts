@@ -831,7 +831,7 @@ async function main() {
         source: { actorId: 'test', runtime: 'nest', system: 'brain', module: 'test' },
         timestamp: Date.now(),
         payload: { category: 'router', detailed: true },
-      });
+      }, { transport: 'in-process', trustedHost: true });
       assert.equal(listRes.success, true);
       const foundRouter = listRes.data?.tools?.find((t: any) => t.id === 'qwen3-jev-mlx');
       assert.ok(foundRouter, '真实 Motor 必须从 ~/.ai_secretary 发现并加载 qwen3-jev-mlx 插件');

@@ -186,6 +186,11 @@ export async function clearFence(jobId: unknown) {
   return manager.ports.requestPlanJob('clear-fence', jobId)
 }
 
+export async function synthesizePreview(text: string) {
+  if (!manager) throw Error('后端未启动')
+  return manager.ports.synthesizePreview(text)
+}
+
 export async function requestPlanJob(action: 'tools' | 'submit' | 'status' | 'result' | 'cancel', value: unknown) {
   if (!manager || quitting || applying) throw Error('暂时无法连接托管后端')
   if (!['tools', 'submit', 'status', 'result', 'cancel'].includes(action)) throw Error('通用 Job 操作无效')

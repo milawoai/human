@@ -272,7 +272,7 @@ async function main(): Promise<void> {
     source: { actorId: 'external', runtime: 'electron', system: 'body' },
     timestamp: Date.now(),
     payload: { tool: 'legacy-tool', capability: 'do.thing', interactiveWaitTimeoutMs: 120_000 },
-  });
+  }, { transport: 'in-process', trustedHost: true });
   assert.strictEqual(capturedContexts[3].interactiveWaitTimeoutMs, 60_000);
   console.log('✓ ToolHandler 外部 interactiveWaitTimeoutMs 默认 4000ms / 上限 60000ms 钳制与信号过滤');
 

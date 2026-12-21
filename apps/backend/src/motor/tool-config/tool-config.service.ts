@@ -416,7 +416,8 @@ export class ToolConfigService {
       description: config.description,
       dependencies: config.dependencies?.map(({ id, command, minVersion, required = true }) =>
         ({ id, command, minVersion, required })) ?? [],
-      capabilities: config.capabilities.map(({ name, description, job }) => ({
+      capabilities: config.capabilities.map(({ name, description, job, audience, risk, pathFields }) => ({
+        audience, risk, pathFields,
         name, description, version: job?.version, planEnabled: job?.enabled === true,
       })),
     };
@@ -577,6 +578,7 @@ export class ToolConfigService {
       name: cap.name,
       description: cap.description,
       resources: cap.resources,
+      audience: cap.audience, risk: cap.risk, pathFields: cap.pathFields,
       job: cap.job,
       parametersSchema: cap.parameters as Record<string, unknown>,
       returnsSchema: cap.returns as Record<string, unknown>,

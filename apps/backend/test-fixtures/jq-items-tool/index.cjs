@@ -7,7 +7,7 @@ module.exports = {
       descriptor,
       runs,
       status: 'idle',
-      async execute(capability, params, { signal }) {
+      async execute(capability, params, { signal, reportProgress }) {
         const scalar = capability === 'items.json';
         if (!scalar && capability !== 'items.count') throw Error('UNKNOWN_CAPABILITY');
         signal?.throwIfAborted();
@@ -19,6 +19,7 @@ module.exports = {
           const child = spawn('jq', ['-c', filter], { shell: false });
           const run = { signal, pid: child.pid, closed: false };
           runs.push(run);
+          if (params.text === 'hold') reportProgress?.(23, 100);
           let error,
             bytes = 0;
           const chunks = [];

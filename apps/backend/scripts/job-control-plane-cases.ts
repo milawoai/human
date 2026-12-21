@@ -898,7 +898,8 @@ async function verifyInvocations(f: Awaited<ReturnType<typeof jobHttpFixture>>, 
   assert.equal(pool.inspect('instance:' + id).activeCount, 0);
   assert.equal((await post('/' + next + '/cancel')).success, false);
   const adapter = new ToolAdapterService(executor, registry);
-  const agent = adapter.getAllTools(undefined, { sessionId: 'agent-session', runId: 'agent-run' })
+  let vetoed = false;
+  const agent = adapter.getAllTools(undefined, { sessionId: 'agent-session', runId: 'agent-run', stopped: () => { vetoed = true; } })
     .find(t => t.name === request.toolId)!;
   const reply = await agent.execute('agent-call', { text: '[3]' });
   assert.equal((reply.details as {count: number}).count, 1);
@@ -925,6 +926,93 @@ async function verifyInvocations(f: Awaited<ReturnType<typeof jobHttpFixture>>, 
   assert(runs().at(-1)?.closed);
   assert.equal((await get('/' + activeAgent.invocationId)).data.state, 'cancelled');
   assert.equal((await get('/' + next + '/result')).data.count, 2);
+
+  const stopped = (await get('/' + activeAgent.invocationId)).data;
+  assert.equal(stopped.errorCode, 'USER_STOPPED');
+  assert(vetoed);
+  assert.deepEqual([stopped.completed,stopped.total],[23,100]);
+  const retry = () => executor.executeAgent(id, 'items.json', { text: '[99]' }, { sessionId: 'agent-session' }, 'agent-run');
+  assert.equal((await retry()).error?.code, 'USER_STOPPED');
+  assert((await post('/' + stopped.invocationId + '/resume')).success);
+  assert((await retry()).success);
+
+  const neural = f.app.get(require('../src/neural/neural-http/neural-http.service').NeuralHttpService) as any;
+  neural.registerCommandHandler(f.plugin!.motor);
+  assert.equal((await f.plugin!.motor.handleCommand({topic:'motor.tool.execute'} as any)).success,false);
+  assert.equal((await f.plugin!.motor.handleCommand({topic:'motor.tool.reload'} as any,
+    {transport:'http',trustedHost:false})).success,false);
+  for (const path of ['/grants','/approvals']) {
+    assert.equal((await httpJson(base+path)).status,401);
+    assert.equal((await httpJson(base+path,{headers:{...headers,origin:'https://example.org'}})).status,401);
+  }
+  const trigger = async (action: string, auth: HeadersInit) => (await httpJson(f.baseUrl + '/neural/trigger', {
+    method: 'POST', headers: { 'content-type':'application/json', ...auth }, body: JSON.stringify({ kind:'command',topic:'motor.tool.' + action,
+      payload:{tool:id,capability:'items.json',parameters:{text:'[1]'},principal:'system',sessionId:'forged'} })
+  })).body;
+  for (const action of ['execute','start','restart','stop','reload','install','list','status']) {
+    for (const auth of [{}, {...headers,origin:'https://example.org'}, {...headers,'x-human-owner-token':'bad'}])
+      assert.equal((await trigger(action,auth as HeadersInit)).code,'PERMISSION_DENIED');
+  }
+  const previousIds = new Set((await get()).data.map((r:any)=>r.invocationId));
+  const ownerReply = await trigger('execute',headers);
+  assert(ownerReply.success, JSON.stringify(ownerReply));
+  const bridge = (await get()).data.find((r:any)=>!previousIds.has(r.invocationId));
+  assert.equal(bridge?.principal,'user',JSON.stringify(ownerReply));
+  assert.notEqual(bridge.sessionId,'forged');
+  const descriptor = registry.get(id)!.descriptor;
+  const cap = descriptor.capabilities.find(c=>c.name==='items.json')!;
+  const grant = (mode:string) => post('/grants',{toolId:id,version:descriptor.version,capability:cap.name,principal:'agent',mode});
+  assert((await grant('deny')).success);
+  assert(!adapter.getAllTools().some(t=>t.name===request.toolId));
+  assert.equal((await retry()).error?.code,'PERMISSION_DENIED');
+  assert((await trigger('execute',headers)).success);
+  assert((await grant('ask')).success);
+  const pending = retry();
+  const approval = (await get('/approvals')).data[0];
+  assert.equal(approval.capability,cap.name);
+  assert((await post('/approvals/'+approval.id,{allow:true})).success);
+  assert((await pending).success);
+  assert(!(await post('/approvals/'+approval.id,{allow:true})).success);
+  assert((await grant('allow')).success);
+  const blocker = (await post('',request)).data.invocationId;
+  await waitUntil(async () => (await get('/'+blocker)).data.state==='running');
+  const queued = retry();
+  await waitUntil(async () => (await get()).data.some((r:any)=>r.runId==='agent-run' && r.state==='waiting'));
+  assert((await grant('deny')).success);
+  assert((await post('/'+blocker+'/cancel')).success);
+  assert.equal((await queued).error?.code,'PERMISSION_DENIED');
+  assert((await grant('allow')).success);
+  const original = cap.audience;
+  cap.audience=['system'];
+  assert(!adapter.getAllTools().some(t=>t.name===request.toolId));
+  assert(!(await get('/tools')).data.some((t:any)=>t.toolId===request.toolId));
+  assert(!(await trigger('execute',headers)).success);
+  assert.equal((await retry()).error?.code,'PERMISSION_DENIED');
+  assert((await executor.execute(id,cap.name,{text:'[1]'},{sessionId:'internal'})).success);
+  cap.audience=original;
+  const oldRisk = cap.risk;
+  cap.risk='private-read';
+  assert(!executor.visible(id,cap.name,'system'));
+  assert(executor.visible(id,cap.name,'user'));
+  assert(!(await grant('allow')).success);
+  cap.risk='bulk-write';
+  assert(!executor.visible(id,cap.name,'automation'));
+  assert(!(await grant('allow')).success);
+  const params={text:'[1]'};
+  const changed = executor.executeAgent(id,cap.name,params,{sessionId:'mutation'},'changed');
+  const approvalId = (await get('/approvals')).data[0].id;
+  params.text='[2]';
+  assert((await post('/approvals/'+approvalId,{allow:true})).success);
+  assert.equal((await changed).error?.code,'PERMISSION_DENIED');
+  cap.risk='controlled-write';
+  cap.pathFields=['text'];
+  assert(!(await grant('allow')).success);
+  assert((await post('/grants',{toolId:id,version:descriptor.version,capability:cap.name,principal:'agent',
+    mode:'allow',directory:f.directory})).success);
+  assert.equal((await executor.executeAgent(id,cap.name,{text:process.cwd()},{sessionId:'paths'},'paths')).error?.code,
+    'PERMISSION_DENIED');
+  cap.pathFields=undefined;
+  cap.risk=oldRisk;
 
   // Use the shipped video.info manifest but replace network access with a deterministic provider.
   const video = require('../../../packages/human-tools/yt-dlp-tool/config/yt-dlp.json');
@@ -963,7 +1051,7 @@ async function verifyInvocations(f: Awaited<ReturnType<typeof jobHttpFixture>>, 
     slow.timeoutMs = 100;
     const timed = (await post('', request)).data.invocationId;
     await waitUntil(async () => (await get('/' + timed)).data.state === 'failed');
-    assert.equal((await get('/' + timed)).data.errorCode, 'TIMEOUT');
+    assert.equal((await get('/' + timed)).data.errorCode, 'TOOL_TIMEOUT');
     assert(runs().at(-1)?.closed);
   } finally {
     slow.timeoutMs = previous;

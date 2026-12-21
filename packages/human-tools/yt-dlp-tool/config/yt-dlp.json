@@ -40,6 +40,8 @@
   "capabilities": [
     {
       "name": "video.info",
+      "risk": "public-read",
+      "audience": ["user", "agent", "automation", "system"],
       "description": "提取视频信息",
       "resources": [
         {

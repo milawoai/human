@@ -17,7 +17,7 @@ import {
   AsyncEventSource,
 } from './core/tool-descriptor';
 import type { BusMessage } from '@/neural/interfaces';
-import type { InternalCommandHandler } from '@/neural/neural-http/neural-http.service';
+import type { InternalCommandHandler, InternalCommandContext } from '@/neural/neural-http/neural-http.service';
 import { NeuralHttpService } from '@/neural/neural-http/neural-http.service';
 import { ToolConfigService } from '@/motor/tool-config/tool-config.service';
 import { PiCodingProvider } from './providers/pi-coding-provider';
@@ -221,7 +221,9 @@ export class MotorToolRunnerService implements OnModuleInit, OnModuleDestroy, In
   /**
    * 处理内部命令
    */
-  async handleCommand(message: BusMessage): Promise<{ success: boolean; data?: unknown; msg?: string }> {
+  async handleCommand(message: BusMessage, context?: InternalCommandContext): Promise<{ success: boolean; data?: unknown; msg?: string }> {
+    const owner = context?.transport === 'http' && context.trustedHost === true;
+    if (!owner && context?.transport !== 'in-process') return { success: false, msg: 'PERMISSION_DENIED' };
     this.logger.log(`[handleCommand] 收到命令: topic=${message.topic}`);
 
     switch (message.topic) {
@@ -243,13 +245,13 @@ export class MotorToolRunnerService implements OnModuleInit, OnModuleDestroy, In
           sessionId: payload.sessionId,
           signal: payload.signal,
           interactiveWaitTimeoutMs: payload.interactiveWaitTimeoutMs,
-        });
+        }, owner);
         return { success: result.success, data: result };
       }
 
       case MOTOR_TOPICS.TOOL_LIST: {
         const payload = message.payload as { detailed?: boolean; category?: string } | undefined;
-        const result = this.handler.handleList(payload);
+        const result = this.handler.handleList(payload, owner);
         return { success: true, data: result };
       }
 

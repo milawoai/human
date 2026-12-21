@@ -58,6 +58,7 @@ export class ToolAdapterService {
       return undefined;
     }
 
+    if (!this.executor.visible(tool.descriptor.id,targetCapability.name,'agent')) return undefined;
     return new AgentToolAdapter(
       tool,
       targetCapability,
@@ -72,8 +73,8 @@ export class ToolAdapterService {
    * @param tool 工具实例
    * @param hooks 执行钩子
    */
-  toAgentTools(tool: ToolInstance, hooks?: ToolHooks, scope?: { sessionId: string; runId: string }): AgentTool[] {
-    return tool.descriptor.capabilities.map(
+  toAgentTools(tool: ToolInstance, hooks?: ToolHooks, scope?: { sessionId: string; runId: string; stopped?: () => void }): AgentTool[] {
+    return tool.descriptor.capabilities.filter(cap => this.executor.visible(tool.descriptor.id,cap.name,'agent')).map(
       (cap) => new AgentToolAdapter(tool, cap, (id, name, params, context) =>
         this.executeTool(id, name, params, context, scope), hooks).createAgentTool()
     );
@@ -122,7 +123,7 @@ export class ToolAdapterService {
    *
    * @param hooks 执行钩子
    */
-  getAllTools(hooks?: ToolHooks, scope?: { sessionId: string; runId: string }): AgentTool[] {
+  getAllTools(hooks?: ToolHooks, scope?: { sessionId: string; runId: string; stopped?: () => void }): AgentTool[] {
     const tools: AgentTool[] = [];
     for (const tool of this.registry.getAllInstances()) {
       tools.push(...this.toAgentTools(tool, hooks, scope));
@@ -161,10 +162,12 @@ export class ToolAdapterService {
     capability: string,
     params: Record<string, unknown>,
     context: AdapterToolContext,
-    scope?: { sessionId: string; runId: string },
+    scope?: { sessionId: string; runId: string; stopped?: () => void },
   ): Promise<import('./tool-descriptor').ToolResult> {
-    return this.executor.executeAgent(toolId, capability, params,
+    const result = await this.executor.executeAgent(toolId, capability, params,
       { ...context, sessionId: scope?.sessionId ?? context.sessionId } as ExtendedToolContext,
       scope?.runId ?? context.toolCallId);
+    if (result.error?.code === 'USER_STOPPED') scope?.stopped?.();
+    return result;
   }
 }

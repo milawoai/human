@@ -12,7 +12,10 @@ export type ToolCaller =
   | { principal: 'automation'; ruleId: string }
   | { principal: 'system' };
 
+import { ToolPolicy } from '../policy/tool-policy';
 type Request = {
+  argsDigest?: string;
+  ownerBridge?: boolean;
   caller: ToolCaller;
   toolId: string;
   capability: string;
@@ -24,9 +27,11 @@ type Request = {
 };
 
 export interface InvocationHandle {
+  caller: ToolCaller;
   id: string;
   signal: AbortSignal;
   running(): void;
+  progress(completed: number, total: number): void;
 }
 
 interface InvocationRow {
@@ -46,9 +51,13 @@ interface InvocationRow {
   finishedAt: number | null;
   errorCode: string | null;
   elapsedMs: number;
+  completed: number | null;
+  total: number | null;
 }
 
 type Active = {
+  request: Request;
+  veto?: boolean;
   controller: AbortController;
   cancellable: boolean;
   job: boolean;
@@ -58,11 +67,12 @@ type Active = {
 const columns = `invocation_id AS invocationId, principal, tool_id AS toolId, capability,
   session_id AS sessionId, run_id AS runId, rule_id AS ruleId, tool_call_id AS toolCallId,
   job_id AS jobId, step_id AS stepId, state, started_at AS startedAt, finished_at AS finishedAt,
-  error_code AS errorCode, max(0,coalesce(finished_at,?) - started_at) AS elapsedMs`;
+  completed, total, error_code AS errorCode, max(0,coalesce(finished_at,?) - started_at) AS elapsedMs`;
 
 // Only metadata crosses the persistence boundary. A provider result belongs to its caller.
 @Injectable()
 export class ToolInvocationLedger {
+  readonly policy: ToolPolicy;
   private readonly db: Sqlite.Database;
   private readonly ownsConnection: boolean;
   private readonly active = new Map<string, Active>();
@@ -77,6 +87,7 @@ export class ToolInvocationLedger {
     // Standalone Motor tests don't boot TypeORM. The application shares motor.db with Jobs.
     this.ownsConnection = !source;
     this.db = source ? jobDatabase(source) : new Sqlite(':memory:');
+    this.policy = new ToolPolicy(this.db, this.scope);
     this.db.exec(`CREATE TABLE IF NOT EXISTS tool_invocations (
       invocation_id TEXT PRIMARY KEY, scope_key TEXT NOT NULL, host_id TEXT NOT NULL, host_pid INTEGER NOT NULL,
       principal TEXT NOT NULL, tool_id TEXT NOT NULL, capability TEXT NOT NULL,
@@ -85,6 +96,11 @@ export class ToolInvocationLedger {
     );
     CREATE INDEX IF NOT EXISTS tool_invocations_history ON tool_invocations(scope_key, started_at DESC);
     CREATE INDEX IF NOT EXISTS tool_invocations_active ON tool_invocations(scope_key, host_id) WHERE finished_at IS NULL;`);
+    const fields = this.db.pragma('table_info(tool_invocations)') as {name:string}[];
+    for (const field of ['completed','total']) {
+      if (!fields.some(column => column.name === field))
+        this.db.exec('ALTER TABLE tool_invocations ADD COLUMN ' + field + ' INTEGER');
+    }
     const pending = this.db
       .prepare(
         'SELECT DISTINCT host_id, host_pid FROM tool_invocations WHERE scope_key=? AND finished_at IS NULL',
@@ -126,6 +142,7 @@ export class ToolInvocationLedger {
     if (!entry) throw Error('INVOCATION_NOT_ACTIVE');
     if (entry.job) throw Error('USE_JOB_CANCEL');
     if (!entry.cancellable) throw Error('NOT_CANCELLABLE');
+    if (!entry.stopping) entry.veto = this.policy.suppress(id, entry.request);
     this.stop(id, 'cancelled');
     return this.get(id);
   }
@@ -178,7 +195,7 @@ export class ToolInvocationLedger {
     const caller = request.caller;
     const jobId = caller.principal === 'user' ? caller.jobId : undefined;
     const entry: Active = {
-      controller: new AbortController(),
+      request, controller: new AbortController(),
       cancellable: request.cancellable,
       job: !!jobId,
     };
@@ -208,14 +225,23 @@ export class ToolInvocationLedger {
     const abort = () => this.stop(id, 'cancelled');
     if (request.signal?.aborted) abort();
     else request.signal?.addEventListener('abort', abort, { once: true });
-    const timer = request.timeoutMs && setTimeout(() => this.stop(id, 'timeout'), request.timeoutMs);
+    let timer: NodeJS.Timeout | undefined;
     const handle = {
+      caller,
       id,
       signal: entry.controller.signal,
-      running: () =>
+      progress: (completed: number, total: number) => {
+        if (!this.active.has(id) || !Number.isSafeInteger(completed) || !Number.isSafeInteger(total) ||
+            completed < 0 || total < completed) return;
+        this.db.prepare(`UPDATE tool_invocations SET completed=?, total=? WHERE invocation_id=?
+          AND (completed IS NULL OR completed<=?) AND finished_at IS NULL`).run(completed,total,id,completed);
+      },
+      running: () => {
+        if (request.timeoutMs) timer = setTimeout(() => this.stop(id, 'timeout'), request.timeoutMs);
         this.db
           .prepare("UPDATE tool_invocations SET state='running' WHERE invocation_id=? AND state='waiting'")
-          .run(id),
+          .run(id);
+      },
     };
     const settle = async () => {
       let result: ToolResult;
@@ -228,14 +254,14 @@ export class ToolInvocationLedger {
         request.signal?.removeEventListener('abort', abort);
         this.active.delete(id);
       }
-      const direct = caller.principal === 'user' && jobId === undefined;
+      const direct = caller.principal === 'user' && jobId === undefined && !request.ownerBridge;
       if (entry.stopping) {
         const timedOut = entry.stopping === 'timeout';
         result = {
           success: false,
           error: {
-            code: timedOut ? 'TIMEOUT' : 'CANCELLED',
-            message: timedOut ? '工具调用超时' : '工具调用已取消',
+            code: timedOut ? 'TOOL_TIMEOUT' : entry.veto ? 'USER_STOPPED' : 'CANCELLED',
+            message: timedOut ? '工具调用超时' : entry.veto ? '用户已停止，已完成的操作不会自动撤销' : '工具调用已取消',
           },
         };
       }

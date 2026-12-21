@@ -5,6 +5,7 @@ import { RuntimeService } from '../../runtime/runtime.service';
 import { ToolExecutor } from '../motor-tool-runner/core/tool-executor';
 
 const errors: Record<string, string> = {
+  PERMISSION_DENIED: '没有此能力的使用权限',
   INVALID_INPUT: '请检查工具参数',
   TOOL_UNAVAILABLE: '工具未启用或契约版本已变化',
   RESULT_UNAVAILABLE: '结果不可用或已过期',
@@ -32,6 +33,34 @@ export class ToolInvocationController {
         e instanceof Error && Object.hasOwn(errors, e.message) ? e.message : 'INVOCATION_STORAGE_BUSY';
       return { success: false, code, msg: errors[code] };
     }
+  }
+
+  @Get('grants')
+  grants(@Req() req: Request) {
+    return this.owner(req, () => this.executor.grants());
+  }
+
+  @Post('grants')
+  @HttpCode(200)
+  grant(@Req() req: Request) {
+    return this.owner(req, () => this.executor.updateGrant(req.body));
+  }
+
+  @Get('approvals')
+  approvals(@Req() req: Request) {
+    return this.owner(req, () => this.executor.invocations.policy.approvals());
+  }
+
+  @Post('approvals/:id')
+  @HttpCode(200)
+  approve(@Req() req: Request, @Param('id') id: string) {
+    return this.owner(req, () => this.executor.invocations.policy.decide(id, req.body?.allow));
+  }
+
+  @Post(':id/resume')
+  @HttpCode(200)
+  resume(@Req() req: Request, @Param('id') id: string) {
+    return this.owner(req, () => this.executor.invocations.policy.resume(id));
   }
 
   @Get('tools')

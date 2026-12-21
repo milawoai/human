@@ -1,4 +1,6 @@
 {
+  "USER_STOPPED": "用户已停止，不会自动重试。已完成的操作不会自动撤销。",
+  "PERMISSION_DENIED": "当前调用方没有使用此能力的权限，或审批已失效。",
   "INVALID_URL": "仅支持公开 http/https 链接，禁止访问本机或内网地址。请检查链接格式和登录信息。",
   "SSRF_BLOCKED": "仅支持公开 http/https 链接，禁止访问本机或内网地址。",
   "PROXY_REQUIRED": "域名解析为虚拟地址，请检查系统 HTTPS 代理或切换到真实 DNS 后重试。",

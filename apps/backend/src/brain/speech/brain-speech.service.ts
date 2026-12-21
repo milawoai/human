@@ -19,7 +19,7 @@ export class BrainSpeechService {
       id: crypto.randomUUID(), kind: topic.endsWith('.list') ? 'query' : 'command', topic,
       source: { actorId: 'brain-main', runtime: 'nest', system: 'brain', module: 'speech' },
       timestamp: Date.now(), payload,
-    });
+    }, { transport: 'in-process', trustedHost: true });
     try {
       const discovery: any = await invoke('motor.tool.list', { category: 'tts', detailed: true });
       const tool = discovery.success && discovery.data?.tools?.find((t: any) =>

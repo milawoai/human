@@ -452,7 +452,7 @@ export class ToolRouterService {
         },
         timestamp: Date.now(),
         payload,
-      });
+      }, { transport: 'in-process', trustedHost: true });
 
     const pluginAbort = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;

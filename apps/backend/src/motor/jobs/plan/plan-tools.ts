@@ -101,12 +101,13 @@ export class PlanTools {
   }
 }
 
-export function ttsSource(registry: ToolRegistry, executor: Pick<ToolExecutor, 'executePlan'>): PlanTool[] {
+export function ttsSource(registry: ToolRegistry, executor: Pick<ToolExecutor, 'executePlan'> & Partial<Pick<ToolExecutor, 'visible'>>): PlanTool[] {
   const id = 'qwen3-mlx';
   const instance = registry.get(id);
   if (!instance || !['ready', 'running'].includes(instance.status)) return [];
   const descriptor = instance.descriptor;
   const capability = 'tts.synthesize';
+  if (executor.visible && !executor.visible(id, capability, 'user')) return [];
   if (descriptor.category !== 'tts' || descriptor.contractVersion !== '1.0'
     || !descriptor.capabilities.some(item => item.name === capability)) return [];
   const timeout = Number(descriptor.config?.timeoutMs) || 180000;
@@ -164,12 +165,13 @@ function scalarFields(schema: unknown, meta?: NonNullable<PlanTool['inputMeta']>
   return { ...fields };
 }
 
-export function registeredPlanToolsSource(registry: ToolRegistry, executor: Pick<ToolExecutor, 'executePlan'>): PlanTool[] {
+export function registeredPlanToolsSource(registry: ToolRegistry, executor: Pick<ToolExecutor, 'executePlan'> & Partial<Pick<ToolExecutor, 'visible'>>): PlanTool[] {
   const tools: PlanTool[] = [];
   for (const instance of registry.getAllInstances()) {
     if (!['ready', 'running'].includes(instance.status)) continue;
     const { id, name, capabilities } = instance.descriptor;
     for (const cap of capabilities) {
+      if (executor.visible && !executor.visible(id, cap.name, 'user')) continue;
       const job = cap.job;
       const toolId = id + '.' + cap.name;
       if (toolId === 'qwen3-mlx.tts.synthesize' || !job || job.enabled === false) continue;

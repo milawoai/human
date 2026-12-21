@@ -1,3 +1,4 @@
+import { ToolHandler } from '../src/motor/motor-tool-runner/neural/tool-handler';
 import { ToolInvocationLedger } from '../src/motor/invocations/tool-invocation-ledger';
 import type { DataSource } from 'typeorm';
 import fs from 'node:fs';
@@ -27,7 +28,7 @@ export function pluginFixture(base: string, pool = new MotorResourcePool(), sour
     unregisterToolCapabilities() {},
   } as unknown as MotorGateway;
   const executor = new ToolExecutor(registry, gateway, pool, new ToolInvocationLedger(source));
-  const motor = new MotorToolRunnerService(registry, executor, gateway, null!, null!, null!, null!, config);
+  const motor = new MotorToolRunnerService(registry, executor, gateway, new ToolHandler(executor,registry), null!, null!, null!, config);
   const runs = () =>
     (registry.get(id) as any).runs as {
       pid: number;

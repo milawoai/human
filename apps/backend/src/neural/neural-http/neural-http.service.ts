@@ -120,7 +120,7 @@ export class NeuralHttpService implements OnModuleInit {
     }
     return this.trigger(params, {
       transport: 'http',
-      trustedHost: isOwnerHttpRequest(request, runtime),
+      trustedHost: request.headers.origin === undefined && isOwnerHttpRequest(request, runtime),
     });
   }
 
@@ -145,6 +145,8 @@ export class NeuralHttpService implements OnModuleInit {
     },
     context: InternalCommandContext = { transport: 'in-process', trustedHost: true },
   ) {
+    if (context.transport === 'http' && !context.trustedHost && String(params.topic).startsWith('motor.tool.'))
+      return { success: false, code: 'PERMISSION_DENIED', msg: '需要本机 Owner 身份' };
     const message: BusMessage = {
       id: crypto.randomUUID(),
       kind: params.kind,

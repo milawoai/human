@@ -236,7 +236,9 @@ export class BrainAgentService implements OnModuleInit, InternalCommandHandler {
       this.readString(payload.contextSummary),
     );
     const { tools, preparedRouting } = await this.buildToolsWithRouting({
-      scope: { sessionId, runId },
+      scope: { sessionId, runId, stopped: () => {
+        if (!this.runs.cancelling(runId)) this.runs.cancel(runId);
+      } },
       toolPreset,
       codingCwd,
       userText: continueMode ? undefined : userText,
@@ -551,7 +553,7 @@ export class BrainAgentService implements OnModuleInit, InternalCommandHandler {
 
   private async buildToolsWithRouting(options: {
     toolPreset: ToolPreset;
-    scope?: { sessionId: string; runId: string };
+    scope?: { sessionId: string; runId: string; stopped?: () => void };
     codingCwd?: string;
     userText?: string;
     contextSummary?: string;
@@ -668,7 +670,7 @@ export class BrainAgentService implements OnModuleInit, InternalCommandHandler {
 
   private async buildTools(options: {
     toolPreset: ToolPreset;
-    scope?: { sessionId: string; runId: string };
+    scope?: { sessionId: string; runId: string; stopped?: () => void };
     codingCwd?: string;
   }): Promise<AgentTool[]> {
     if (options.toolPreset === 'none') return [];

@@ -1,3 +1,4 @@
+import { validPolicy } from '../policy/tool-policy';
 import { validJobMeta } from '../motor-tool-runner/core/tool-job';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -61,7 +62,7 @@ export function preflight(dir: string, id: string, name?: string) {
     !Array.isArray(config.capabilities) ||
     !config.capabilities.length ||
     config.capabilities.some(
-      (c) => !c || typeof c.name !== 'string' || !c.name || (c.job !== undefined && !validJobMeta(c.job)),
+      (c) => !c || !validPolicy(c) || typeof c.name !== 'string' || !c.name || (c.job !== undefined && !validJobMeta(c.job)),
     ) ||
     config.lifecycle ||
     config.healthCheck?.type === 'command' ||

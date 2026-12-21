@@ -574,6 +574,11 @@
           "topic:motor.tool.install",
           "http:GET /runtime/tools",
           "http:GET /runtime/tools/:id",
+          "http:GET /runtime/tool-invocations/grants",
+          "http:POST /runtime/tool-invocations/grants",
+          "http:GET /runtime/tool-invocations/approvals",
+          "http:POST /runtime/tool-invocations/approvals/:id",
+          "http:POST /runtime/tool-invocations/:id/resume",
           "http:GET /runtime/tool-invocations/tools",
           "http:POST /runtime/tool-invocations",
           "http:GET /runtime/tool-invocations",
@@ -589,7 +594,7 @@
         "expansion": "扩展范围待确认"
       },
       "user": {
-        "summary": "开发者可以预检、登记、体检、启停和移除工具包。桌面宿主可通过认证接口直接调用工具、查询执行记录和取消支持停止的调用。",
+        "summary": "开发者可以预检、登记、体检、启停和移除工具包。桌面宿主可通过认证接口按能力授权、审批、直调和停止。手动停止后，同一轮自主调用不能自动重试。",
         "entry": "在工程根目录运行 node scripts/tool-plugin.mjs preflight <包目录> --tool <工具 ID>。",
         "limits": "需要工程依赖和已准备好的插件包。首次登记默认禁用，启用前需自行审查代码并准备依赖。命令行更改需重启后端。托管宿主可通过认证接口即时启停和移除，工具忙时拒绝停用或移除。"
       }

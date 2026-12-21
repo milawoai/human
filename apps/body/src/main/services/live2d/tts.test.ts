@@ -90,3 +90,31 @@ test('preserves nested plugin errors and rejects invalid audio URLs', async () =
     )
   }
 })
+
+test('preview authenticates discovery and synthesis only for the owned instance', async (t) => {
+  // @ts-expect-error Node strip-types needs a .ts extension.
+  const { ProcessBackendPorts } = await import('../backend-lifecycle/process-adapter.ts')
+  const host = Object.create(ProcessBackendPorts.prototype)
+  const child = { pid: 42, exitCode: null, signalCode: null }
+  host.records = new Map([['node', { child, instanceId: 'owned', token: 'fixture-token' }]])
+  let instanceId = 'owned'
+  host.probeClient = { identity: async () => ({ instanceId }), url: () => 'http://127.0.0.1:12002' }
+  const calls: string[] = []
+  t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
+    assert.equal(url, 'http://127.0.0.1:12002/neural/trigger')
+    assert.equal(options.redirect, 'error')
+    assert.equal(new Headers(options.headers).get('x-human-owner-token'), 'fixture-token')
+    const { topic } = JSON.parse(String(options.body))
+    calls.push(topic)
+    const data = calls.length === 1
+      ? { tools: [{ id: 'tts', status: 'ready', capabilities: ['tts.synthesize'] }] }
+      : { success: true, data: { audioUrl: 'http://localhost/test.wav' } }
+    return Response.json({ success: true, data })
+  })
+  assert.equal((await host.synthesizePreview('试听')).audioUrl, 'http://localhost/test.wav')
+  instanceId = 'replaced'
+  await assert.rejects(host.synthesizePreview('试听'), /实例已更换/)
+  host.records.clear()
+  await assert.rejects(host.synthesizePreview('试听'), /托管/)
+  assert.deepEqual(calls, ['motor.tool.list', 'motor.tool.execute'])
+})

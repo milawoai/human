@@ -50,7 +50,8 @@ export interface ToolParameterSchema {
 
 /** 工具能力配置 */
 export type { ToolCapabilityJobMeta } from '../motor-tool-runner/core/tool-job';
-export interface ToolCapabilityConfig {
+import type { PolicyDeclaration } from '../policy/tool-policy';
+export interface ToolCapabilityConfig extends PolicyDeclaration {
   job?: import('../motor-tool-runner/core/tool-job').ToolCapabilityJobMeta;
   resources?: readonly ResourceRequirement[];
   name: string;

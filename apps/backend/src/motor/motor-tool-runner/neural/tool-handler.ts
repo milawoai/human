@@ -44,7 +44,7 @@ export class ToolHandler {
     sessionId?: string;
     signal?: AbortSignal;
     interactiveWaitTimeoutMs?: number;
-  }): Promise<ToolResult> {
+  }, owner = false): Promise<ToolResult> {
     const safePayload = payload && typeof payload === 'object' && !Array.isArray(payload)
       ? payload
       : { capability: '' };
@@ -53,7 +53,7 @@ export class ToolHandler {
     const parameters = safePayload.parameters && typeof safePayload.parameters === 'object' && !Array.isArray(safePayload.parameters)
       ? safePayload.parameters
       : {};
-    const sessionId = typeof safePayload.sessionId === 'string' && safePayload.sessionId
+    const sessionId = !owner && typeof safePayload.sessionId === 'string' && safePayload.sessionId
       ? safePayload.sessionId
       : generateSessionId();
     const signal = safePayload.signal instanceof AbortSignal ? safePayload.signal : undefined;
@@ -61,6 +61,10 @@ export class ToolHandler {
 
     this.logger.log(`收到执行请求: ${tool || '*'}.${capability}, session: ${sessionId}`);
 
+    if (owner) {
+      const id = tool ?? this.registry.findByCapability(capability)?.descriptor.id ?? '';
+      return this.executor.executeOwner(id, capability, parameters, { sessionId, interactiveWaitTimeoutMs });
+    }
     // 如果指定了工具，直接执行
     if (tool) {
       return this.executor.execute(tool, capability, parameters, {
@@ -84,13 +88,15 @@ export class ToolHandler {
    * @param payload.detailed 返回完整元数据
    * @param payload.category 按类别契约过滤（如 'tts'）——上层「按类别发现能力」的入口
    */
-  handleList(payload?: { detailed?: boolean; category?: string }): {
+  handleList(payload?: { detailed?: boolean; category?: string }, owner = false): {
     tools: ToolDescriptor[] | ToolMetadata[];
   } {
     const category = payload?.category;
 
     if (payload?.detailed) {
       let metadata = this.registry.listMetadata();
+      if (owner) metadata = metadata.map(t => ({ ...t, capabilities: t.capabilities.filter(
+        name => this.executor.visible(t.id, name, 'user')) })).filter(t => t.capabilities.length);
       if (category) {
         metadata = metadata.filter((m) => m.category === category);
       }
@@ -99,6 +105,8 @@ export class ToolHandler {
     }
 
     let tools = this.registry.listDescriptors();
+    if (owner) tools = tools.map(t => ({ ...t, capabilities: t.capabilities.filter(
+      cap => this.executor.visible(t.id, cap.name, 'user')) })).filter(t => t.capabilities.length);
     if (category) {
       tools = tools.filter((t) => t.category === category);
     }

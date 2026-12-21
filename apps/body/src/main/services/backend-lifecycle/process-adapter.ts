@@ -94,6 +94,24 @@ export class ProcessBackendPorts implements BackendPorts {
       catch (error) { signal.throwIfAborted(); return false }
     }, { now: Date.now, sleep: (ms, abort) => sleep(ms, undefined, { signal: abort }) }, signal, 120000, 500)
   }
+  async synthesizePreview(text: string) {
+    // @ts-expect-error Node strip-types needs a .ts extension.
+    const { requestTtsSynthesis } = await import('../live2d/tts.ts')
+    const record = this.records.get('node')
+    if (!record || !isRunning(record)) throw Error('试听需要桌面托管的后端')
+    return requestTtsSynthesis(text, async request => {
+      const identity = await this.probeClient.identity('node', AbortSignal.timeout(1500))
+      if (identity.instanceId !== record.instanceId) throw Error('后端实例已更换')
+      const response = await fetch(`${this.probeClient.url('node')}/neural/trigger`, {
+        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(120000),
+        headers: { 'x-human-owner-token': record.token, 'Content-Type': 'application/json' },
+        body: JSON.stringify(request)
+      })
+      if (!response.ok) throw Error('无法访问语音插件')
+      return response.json()
+    })
+  }
+
   async requestPlanJob(action: 'tools' | 'submit' | 'status' | 'result' | 'cancel' | 'queue' | 'clear-fence' | 'history/usage' | 'history/policy-preview' | 'history/policy-save' | 'history/list' | 'history/preview' | 'history/confirm', value: unknown) {
     const record = this.records.get('node')
     if (!record || !isRunning(record)) throw Error('通用 Job 需要本次桌面启动托管的后端')
