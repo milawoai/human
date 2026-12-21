@@ -557,11 +557,12 @@
       "maintainer": {
         "tracking": [
           "human-0rs",
-          "human-1tr"
+          "human-1tr",
+          "human-97b"
         ],
         "evidence": [
           "scripts/tool-plugin.mjs",
-          "apps/backend/src/brain/tool-config/tool-management.controller.ts",
+          "apps/backend/src/motor/tool-config/tool-management.controller.ts",
           "apps/backend/scripts/job-control-plane-cases.ts",
           "apps/backend/scripts/tool-plugin-smoke.ts",
           "apps/backend/src/motor/motor-tool-runner/core/tool-descriptor.ts"
@@ -569,6 +570,9 @@
         "interfaces": [
           "topic:motor.tool.reload",
           "topic:motor.tool.install",
+          "http:GET /runtime/tools",
+          "http:POST /runtime/tools/:id/register",
+          "http:POST /runtime/tools/:id/doctor",
           "http:POST /runtime/tools/:id/enable",
           "http:POST /runtime/tools/:id/disable",
           "http:POST /runtime/tools/:id/remove"

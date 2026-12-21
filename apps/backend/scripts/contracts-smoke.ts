@@ -25,7 +25,7 @@ import { ToolExecutor } from '../src/motor/motor-tool-runner/core/tool-executor'
 import { ToolHandler, clampInteractiveWaitTimeoutMs } from '../src/motor/motor-tool-runner/neural/tool-handler';
 import { MotorToolRunnerService } from '../src/motor/motor-tool-runner/motor-tool-runner.service';
 import { resolveCacheFile } from '../src/motor/motor-tool-runner/tts-cache.controller';
-import { ToolConfigService } from '../src/brain/tool-config/tool-config.service';
+import { ToolConfigService } from '../src/motor/tool-config/tool-config.service';
 import { CAP, TOPIC } from 'neural-topics';
 
 async function main(): Promise<void> {

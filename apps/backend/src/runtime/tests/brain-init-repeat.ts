@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { BrainInitService } from '../../brain/init/brain-init.service';
 export async function verifyBrainInitRepeat() {
   const directory = mkdtempSync(join(tmpdir(), 'human-brain-repeat-'));
-  const service = new BrainInitService({ findSubscribers: () => [] } as any, {} as any, {} as any, {} as any);
+  const service = new BrainInitService({ findSubscribers: () => [] } as any, {} as any, {} as any);
   // Isolate this legacy private root resolver rather than modifying HOME or user state.
   (service as any).resolveProjectRoot = () => directory;
   const message = { id: 'fixture', kind: 'command' as const, topic: 'brain.init.execute',

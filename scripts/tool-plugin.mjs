@@ -6,9 +6,9 @@ const backend = fileURLToPath(new URL('../apps/backend/', import.meta.url));
 const require = createRequire(path.join(backend, 'package.json'));
 require('ts-node').register({ project: path.join(backend, 'tsconfig.json'), transpileOnly: true });
 require('tsconfig-paths').register({ baseUrl: backend, paths: { '@/*': ['src/*'] } });
-const { ToolConfigService } = require('./src/brain/tool-config/tool-config.service');
+const { ToolConfigService } = require('./src/motor/tool-config/tool-config.service');
 const { PluginResolver } = require('./src/motor/motor-tool-runner/core/plugin-resolver');
-const { preflight } = require('./src/brain/tool-config/tool-package-preflight');
+const { preflight } = require('./src/motor/tool-config/tool-package-preflight');
 require('@nestjs/common').Logger.overrideLogger(false);
 try {
   const { values, positionals } = parseArgs({

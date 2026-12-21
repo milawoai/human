@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { ToolManagementController } from '../src/brain/tool-config/tool-management.controller';
+import { ToolManagementController } from '../src/motor/tool-config/tool-management.controller';
 import { registeredPlanToolsSource } from '../src/motor/jobs/plan/plan-tools';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
@@ -685,6 +685,30 @@ async function verifyPluginManagement(
   try {
     await waitUntil(() => !!release);
     const original = disk();
+    const directory = f.baseUrl + '/runtime/tools';
+    const entry = async () => (await httpJson(directory, { headers })).body.data.find((t: any) => t.id === id);
+    for (const auth of [{}, { ...headers, origin: 'https://invalid.example' }]) {
+      assert.equal((await httpJson(directory, { headers: auth as HeadersInit })).status, 401);
+      assert.equal((await httpJson(url + 'doctor', { method: 'POST', headers: auth as HeadersInit })).status, 401);
+    }
+    try {
+      fs.writeFileSync(index, '{');
+      assert.equal((await httpJson(directory, { headers })).body.code, 'TOOL_INDEX_CORRUPTED');
+      fs.writeFileSync(index, JSON.stringify({ ...JSON.parse(original), tools: JSON.parse(original).tools.map(
+        (item: any) => item.id === id ? { ...item, enabled: true } : item,
+      ) }));
+      const pendingLoad = await entry();
+      assert.equal(pendingLoad.enabled, true);
+      assert.equal(pendingLoad.loaded, false);
+    } finally {
+      fs.writeFileSync(index, original);
+    }
+    const initial = await entry();
+    assert.equal(initial.enabled, false);
+    assert.equal(initial.loaded, false);
+    assert.deepEqual(Object.keys(initial).sort(), ['enabled', 'id', 'loaded', 'name', 'status']);
+    assert(Array.isArray((await post('doctor')).data));
+    assert.equal(disk(), original);
     const controller = f.app.get(ToolManagementController);
     await assert.rejects(controller.enable({ headers, socket: { remoteAddress: '192.0.2.1' } } as any, id), {
       status: 401,
@@ -716,6 +740,8 @@ async function verifyPluginManagement(
     }
     assert((await post('enable')).success);
     assert.equal(active(), true);
+    assert.equal((await entry()).loaded, true);
+    assert.equal((await entry()).enabled, true);
     const listed = await catalog();
     assert.equal(listed.description, '统计 JSON 列表');
     assert.equal(listed.inputMeta.text.label, 'JSON');
@@ -796,6 +822,18 @@ async function verifyPluginManagement(
     assert(!registry.has(id));
     assert.equal(await catalog(), undefined);
     assert((await post('enable')).success);
+    assert((await post('remove')).success);
+    assert.equal(await entry(), undefined);
+    const register = async (payload: unknown, auth = headers) => httpJson(url + 'register', {
+      method: 'POST', headers: auth, body: JSON.stringify(payload),
+    });
+    const pkg = { packageName: 'human-fixture-jq-items', origin: 'installed' };
+    assert.equal((await register(pkg, {})).status, 401);
+    assert.equal((await register({ ...pkg, enabled: true })).body.code, 'INVALID_PACKAGE_REQUEST');
+    assert.equal((await register(pkg)).body.success, true);
+    assert.equal((await entry()).enabled, false);
+    assert.equal((await entry()).loaded, false);
+    assert.equal((await register(pkg)).body.code, 'TOOL_ALREADY_REGISTERED');
     assert((await post('remove')).success);
     assert.equal(active(), undefined);
     assert(!registry.has(id));

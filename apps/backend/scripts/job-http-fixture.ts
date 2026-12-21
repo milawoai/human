@@ -1,7 +1,7 @@
 import 'reflect-metadata';
 import { pluginFixture } from './job-plugin-fixture';
-import { ToolManagementController } from '../src/brain/tool-config/tool-management.controller';
-import { ToolConfigService } from '../src/brain/tool-config/tool-config.service';
+import { ToolManagementController } from '../src/motor/tool-config/tool-management.controller';
+import { ToolConfigService } from '../src/motor/tool-config/tool-config.service';
 import { MotorToolRunnerService } from '../src/motor/motor-tool-runner/motor-tool-runner.service';
 import { MotorResourcesModule } from '../src/motor/resources/motor-resources.module';
 import { MotorResourcePool } from '../src/motor/resources/resource-pool.service';
@@ -50,6 +50,7 @@ export async function jobHttpFixture(real = false, persistedDirectory?: string, 
         // Expose management operations without starting a second full actor during Nest bootstrap.
         const { motor } = plugin!;
         return {
+          getRegistry: motor.getRegistry.bind(motor),
           isToolLoaded: motor.isToolLoaded.bind(motor),
           loadSingleTool: (id: string) => motor.loadSingleTool(id),
           unloadSingleTool: (id: string) => motor.unloadSingleTool(id),

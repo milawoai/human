@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { ToolConfigService } from '../src/brain/tool-config/tool-config.service';
-import { checkToolDependencies } from '../src/brain/tool-config/tool-dependencies';
+import { ToolConfigService } from '../src/motor/tool-config/tool-config.service';
+import { checkToolDependencies } from '../src/motor/tool-config/tool-dependencies';
 import { PluginResolver } from '../src/motor/motor-tool-runner/core/plugin-resolver';
 import { ToolRegistry } from '../src/motor/motor-tool-runner/core/tool-registry';
 import { ToolExecutor } from '../src/motor/motor-tool-runner/core/tool-executor';
@@ -11,6 +11,31 @@ import { MotorGateway } from '../src/motor/motor-tool-runner/neural/motor-gatewa
 import { MotorToolRunnerService } from '../src/motor/motor-tool-runner/motor-tool-runner.service';
 import { NeuralCoreService } from '../src/neural/neural-core/neural-core.service';
 import { MotorResourcePool } from '../src/motor/resources/resource-pool.service';
+import { NestFactory } from '@nestjs/core';
+import { MotorToolRunnerModule } from '../src/motor/motor-tool-runner/motor-tool-runner.module';
+
+async function verifyStandaloneMotor(home: string) {
+  const previous = process.env.HOME;
+  process.env.HOME = home;
+  try {
+    assert.equal(os.homedir(), home);
+    const app = await NestFactory.createApplicationContext(MotorToolRunnerModule, {
+      logger: false, abortOnError: false,
+    });
+    try {
+      const config = app.get(ToolConfigService);
+      const enabled = config.loadIndexStrict().tools.filter(t => t.enabled);
+      assert(enabled.some(t => t.id === 'system-session-tools'));
+      for (const tool of enabled) assert(app.get(ToolRegistry).has(tool.id), tool.id);
+    } finally {
+      await app.close();
+    }
+  } finally {
+    if (previous === undefined) delete process.env.HOME;
+    else process.env.HOME = previous;
+  }
+}
+
 async function smoke() {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'plugin-'));
   const root = path.join(base, 'plugins/node_modules'),
@@ -173,8 +198,8 @@ async function smoke() {
       null!,
       null!,
       null!,
+      svc,
     );
-    Object.assign(runner, { toolConfigService: svc });
     const tool = await runner.loadSingleTool(toolId);
     await runner.registerTool({ ...tool, descriptor: { ...tool.descriptor, id: 'other' } });
     assert.equal((await tool.execute('items.count', { items: [1, 2] }, {} as any)).data, 2);
@@ -210,6 +235,7 @@ async function smoke() {
     for (const action of ['doctor', 'enable', 'disable', 'remove'])
       assert.equal(await run(action, toolId), 0, action);
     assert.deepEqual(svc.loadIndexStrict().tools, []);
+    await verifyStandaloneMotor(path.join(base, 'motor-home'));
     console.log('tool-plugin-smoke PASS', check.detectedVersion);
   } finally {
     fs.rmSync(base, { recursive: true, force: true });

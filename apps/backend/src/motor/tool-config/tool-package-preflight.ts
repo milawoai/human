@@ -1,11 +1,11 @@
-import { validJobMeta } from '../../motor/motor-tool-runner/core/tool-job';
+import { validJobMeta } from '../motor-tool-runner/core/tool-job';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
   defaultPluginResolver,
   assertWithinDir,
   isValidPackageSpecifier,
-} from '../../motor/motor-tool-runner/core/plugin-resolver';
+} from '../motor-tool-runner/core/plugin-resolver';
 import { validateDependencies } from './tool-dependencies';
 import type { ToolConfig } from './tool-config.types';
 export function assertToolId(id: string) {

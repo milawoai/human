@@ -13,7 +13,7 @@ Motor Tool Runner 是系统对外执行能力的“手部”，负责管理所�
 - **主服务**: `apps/backend/src/motor/motor-tool-runner/motor-tool-runner.service.ts` (初始化与重载逻辑)
 - **工具注册表**: `core/tool-registry.ts` (管理工具实例的生命周期与健康检测)
 - **执行引擎**: `core/tool-executor.ts` (负责工具具体执行，发送 started/completed/failed 事件)
-- **配置服务**: `apps/backend/src/brain/tool-config/tool-config.service.ts` (负责 JSON 配置的加载、转换与索引)
+- **配置服务**: `apps/backend/src/motor/tool-config/tool-config.service.ts` (负责 JSON 配置的加载、转换与索引)
 - **Neural 网关**: `neural/motor-gateway.ts` & `tool-handler.ts` (处理 Neural Core 的工具执行命令)
 
 ## 三、 工具配置体系

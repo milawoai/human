@@ -1,5 +1,4 @@
 import { RuntimeModule } from '../runtime/runtime.module';
-import { ToolManagementController } from './tool-config/tool-management.controller';
 import { PlanTools, registeredPlanToolsSource, ttsSource } from '../motor/jobs/plan/plan-tools';
 import { ToolRegistry } from '../motor/motor-tool-runner/core/tool-registry';
 import { ToolExecutor } from '../motor/motor-tool-runner/core/tool-executor';
@@ -18,7 +17,6 @@ import { Global, Module } from '@nestjs/common';
 import { NeuralModule } from '../neural/neural.module';
 import { MotorToolRunnerModule } from '../motor/motor-tool-runner/motor-tool-runner.module';
 import { BrainInitService } from './init/brain-init.service';
-import { ToolConfigService } from './tool-config/tool-config.service';
 import { BrainLanguageCenterModule } from './language-center/language-center.module';
 import { ModelConfigAdminHandler } from './language-center/model-config-admin.handler';
 import { BrainCortexService } from './cortex/brain-cortex.service';
@@ -39,7 +37,6 @@ import { BrainConversationService } from './conversation/brain-conversation.serv
 
 @Global()
 @Module({
-  controllers: [ToolManagementController],
   imports: [RuntimeModule, NeuralModule, BrainLanguageCenterModule, MemoryModule, MotorToolRunnerModule, JobsModule],
   providers: [
     {
@@ -62,7 +59,6 @@ import { BrainConversationService } from './conversation/brain-conversation.serv
     BrainAgentService,
     CompanionRuntimeService,
     AgentSessionStore,
-    ToolConfigService,
     BrainSpeechService,
     ToolRoutingLogStore,
     ToolRouterService,
@@ -73,7 +69,6 @@ import { BrainConversationService } from './conversation/brain-conversation.serv
     BrainInitService,
     BrainCortexService,
     BrainAgentService,
-    ToolConfigService,
     ToolRoutingLogStore,
     ToolRouterService,
   ],

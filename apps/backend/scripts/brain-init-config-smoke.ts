@@ -3,7 +3,6 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { BrainInitService } from '../src/brain/init/brain-init.service';
-import { ToolConfigService } from '../src/brain/tool-config/tool-config.service';
 import type { Capability } from '../src/neural/interfaces';
 
 class CoreStub {
@@ -36,7 +35,6 @@ async function main() {
     new CoreStub() as any,
     new WsStub() as any,
     new HttpStub() as any,
-    new ToolConfigService(),
   );
 
   await service.onModuleInit();

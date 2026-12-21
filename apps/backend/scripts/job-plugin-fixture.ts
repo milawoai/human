@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { ToolConfigService } from '../src/brain/tool-config/tool-config.service';
+import { ToolConfigService } from '../src/motor/tool-config/tool-config.service';
 import { PluginResolver } from '../src/motor/motor-tool-runner/core/plugin-resolver';
 import { ToolRegistry } from '../src/motor/motor-tool-runner/core/tool-registry';
 import { ToolExecutor } from '../src/motor/motor-tool-runner/core/tool-executor';
@@ -25,8 +25,7 @@ export function pluginFixture(base: string, pool = new MotorResourcePool()) {
     unregisterToolCapabilities() {},
   } as unknown as MotorGateway;
   const executor = new ToolExecutor(registry, gateway, pool);
-  const motor = new MotorToolRunnerService(registry, executor, gateway, null!, null!, null!, null!);
-  Object.assign(motor, { toolConfigService: config });
+  const motor = new MotorToolRunnerService(registry, executor, gateway, null!, null!, null!, null!, config);
   const runs = () =>
     (registry.get(id) as any).runs as {
       pid: number;

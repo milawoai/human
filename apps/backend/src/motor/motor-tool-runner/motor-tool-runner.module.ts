@@ -16,10 +16,15 @@ import { NeuralModule } from '../../neural/neural.module';
 import { PiCodingProvider } from './providers/pi-coding-provider';
 import { SystemSessionProvider } from './providers/system-session-provider';
 
+import { RuntimeModule } from '../../runtime/runtime.module';
+import { ToolConfigService } from '../tool-config/tool-config.service';
+import { ToolManagementController } from '../tool-config/tool-management.controller';
+
 @Module({
-  imports: [MotorResourcesModule, NeuralModule],
-  controllers: [TtsCacheController],
+  imports: [RuntimeModule, MotorResourcesModule, NeuralModule],
+  controllers: [TtsCacheController, ToolManagementController],
   providers: [
+    ToolConfigService,
     MotorToolRunnerService,
     ToolRegistry,
     ToolExecutor,

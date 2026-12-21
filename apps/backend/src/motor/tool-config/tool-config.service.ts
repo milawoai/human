@@ -40,7 +40,7 @@ import {
 } from '@/motor/motor-tool-runner/core/plugin-resolver';
 import { randomUUID } from 'node:crypto';
 import { assertToolId, preflight } from './tool-package-preflight';
-import type { MotorToolRunnerService } from '../../motor/motor-tool-runner/motor-tool-runner.service';
+import type { MotorToolRunnerService } from '../motor-tool-runner/motor-tool-runner.service';
 import { dependencyFailure, checkToolDependencies, checkToolDependenciesAsync } from './tool-dependencies';
 
 @Injectable()
@@ -415,6 +415,10 @@ export class ToolConfigService {
   checkDependencies(id: string) {
     const { config } = this.detail(this.loadIndexStrict(), id);
     return checkToolDependencies(config.dependencies, this.excludedRoots(config));
+  }
+  checkDependenciesAsync(id: string) {
+    const { config } = this.detail(this.loadIndexStrict(), id);
+    return checkToolDependenciesAsync(config.dependencies, this.excludedRoots(config));
   }
   setToolEnabled(id: string, enabled: boolean) {
     const before = enabled ? this.detail(this.loadIndexStrict(), id).config : undefined;

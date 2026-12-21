@@ -4,7 +4,6 @@
  * 负责模块初始化、工具注册、消息处理
  */
 import { Injectable, Logger, OnModuleInit, OnModuleDestroy, Optional } from '@nestjs/common';
-import { ModuleRef } from '@nestjs/core';
 import { ToolRegistry } from './core/tool-registry';
 import { ToolExecutor } from './core/tool-executor';
 import { MotorGateway } from './neural/motor-gateway';
@@ -20,15 +19,13 @@ import {
 import type { BusMessage } from '@/neural/interfaces';
 import type { InternalCommandHandler } from '@/neural/neural-http/neural-http.service';
 import { NeuralHttpService } from '@/neural/neural-http/neural-http.service';
-import { ToolConfigService } from '@/brain/tool-config/tool-config.service';
+import { ToolConfigService } from '@/motor/tool-config/tool-config.service';
 import { PiCodingProvider } from './providers/pi-coding-provider';
 import { SystemSessionProvider } from './providers/system-session-provider';
 
 @Injectable()
 export class MotorToolRunnerService implements OnModuleInit, OnModuleDestroy, InternalCommandHandler {
   private readonly logger = new Logger(MotorToolRunnerService.name);
-
-  private toolConfigService: ToolConfigService | null = null;
 
   /** 已注册的内置工具提供者 */
   private readonly builtinProviders: BuiltinToolProvider[] = [];
@@ -44,7 +41,7 @@ export class MotorToolRunnerService implements OnModuleInit, OnModuleDestroy, In
     private readonly httpService: NeuralHttpService,
     private readonly piCodingProvider: PiCodingProvider,
     private readonly systemSessionProvider: SystemSessionProvider,
-    @Optional() private readonly moduleRef?: ModuleRef,
+    @Optional() private readonly toolConfigService?: ToolConfigService,
   ) {}
 
   async onModuleInit(): Promise<void> {
@@ -54,15 +51,7 @@ export class MotorToolRunnerService implements OnModuleInit, OnModuleDestroy, In
     this.registerBuiltinProvider(this.piCodingProvider);
     this.registerBuiltinProvider(this.systemSessionProvider);
 
-    // 尝试获取 ToolConfigService（来自 BrainModule）
-    if (this.moduleRef) {
-      try {
-        this.toolConfigService = this.moduleRef.get(ToolConfigService, { strict: false });
-        this.logger.log('ToolConfigService 已注入');
-      } catch {
-        this.logger.debug('ToolConfigService 未找到，跳过配置文件加载');
-      }
-    }
+    await this.toolConfigService?.initialize();
 
     // 注册 Motor Actor
     this.gateway.register();

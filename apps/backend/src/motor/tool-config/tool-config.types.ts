@@ -1,4 +1,4 @@
-import type { ResourceRequirement } from '../../motor/resources/resource.types';
+import type { ResourceRequirement } from '../resources/resource.types';
 /**
  * Tool Config Types — 工具配置类型定义
  *
@@ -49,9 +49,9 @@ export interface ToolParameterSchema {
 }
 
 /** 工具能力配置 */
-export type { ToolCapabilityJobMeta } from '../../motor/motor-tool-runner/core/tool-job';
+export type { ToolCapabilityJobMeta } from '../motor-tool-runner/core/tool-job';
 export interface ToolCapabilityConfig {
-  job?: import('../../motor/motor-tool-runner/core/tool-job').ToolCapabilityJobMeta;
+  job?: import('../motor-tool-runner/core/tool-job').ToolCapabilityJobMeta;
   resources?: readonly ResourceRequirement[];
   name: string;
   description?: string;

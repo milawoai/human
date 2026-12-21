@@ -28,7 +28,7 @@ import { TOOL_SEARCH_NAME } from '../src/brain/basal-ganglia/tool-search.agent-t
 import { BrainAgentService } from '../src/brain/agent/brain-agent.service';
 import { BrainModule } from '../src/brain/brain.module';
 import { AgentSessionStore } from '../src/brain/agent/agent-session.store';
-import { ToolConfigService } from '../src/brain/tool-config/tool-config.service';
+import { ToolConfigService } from '../src/motor/tool-config/tool-config.service';
 import { ToolRegistry } from '../src/motor/motor-tool-runner/core/tool-registry';
 import { ToolExecutor } from '../src/motor/motor-tool-runner/core/tool-executor';
 import { ToolHandler } from '../src/motor/motor-tool-runner/neural/tool-handler';
@@ -811,10 +811,6 @@ async function main() {
     };
 
     const toolConfigService = new ToolConfigService();
-    const moduleRef: any = {
-      get: (token: any) => (token === ToolConfigService ? toolConfigService : undefined),
-    };
-
     const realMotor = new MotorToolRunnerService(
       toolRegistry,
       toolExecutor,
@@ -823,7 +819,7 @@ async function main() {
       dummyHttp,
       dummyPiCoding,
       dummySysSession,
-      moduleRef,
+      toolConfigService,
     );
 
     await realMotor.onModuleInit();
