@@ -933,6 +933,9 @@ async function verifyInvocations(f: Awaited<ReturnType<typeof jobHttpFixture>>, 
   assert.deepEqual([stopped.completed,stopped.total],[23,100]);
   const retry = () => executor.executeAgent(id, 'items.json', { text: '[99]' }, { sessionId: 'agent-session' }, 'agent-run');
   assert.equal((await retry()).error?.code, 'USER_STOPPED');
+  adapter.finishRun('agent-session','agent-run');
+  assert.equal(typeof db.prepare('SELECT ended_at FROM tool_suppressions WHERE invocation=?')
+    .pluck().get(stopped.invocationId), 'number');
   assert((await post('/' + stopped.invocationId + '/resume')).success);
   assert((await retry()).success);
 
@@ -982,6 +985,43 @@ async function verifyInvocations(f: Awaited<ReturnType<typeof jobHttpFixture>>, 
   assert((await post('/'+blocker+'/cancel')).success);
   assert.equal((await queued).error?.code,'PERMISSION_DENIED');
   assert((await grant('allow')).success);
+  // Withdrawing a queued call must not interrupt the non-cancellable holder.
+  const previousCancellation = cap.job!.cancellableInFlight;
+  cap.job!.cancellableInFlight = false;
+  const release = pool.tryAcquireAll([{ key: 'instance:' + id }], { class: 'background', ownerId: 'hold', label: 'hold' });
+  assert(release.ok);
+  const beforeWithdraw = runs().length;
+  try {
+    const waiting = (await post('', request)).data.invocationId;
+    await waitUntil(() => pool.inspect('instance:' + id).interactiveWaitingCount === 1);
+    assert.equal((await get('/' + waiting)).data.cancellable, true);
+    assert((await post('/' + waiting + '/cancel')).success);
+    await waitUntil(async () => (await get('/' + waiting)).data.state === 'cancelled');
+    assert.equal(pool.inspect('instance:' + id).interactiveWaitingCount, 0);
+    assert.equal(runs().length, beforeWithdraw);
+    const automate = (sessionId: string) => executor.executeAutomation('rule-2', id, cap.name, {text:'[1]'}, {sessionId});
+    const active = automate('trigger-1');
+    await waitUntil(() => pool.inspect('instance:' + id).interactiveWaitingCount === 1);
+    const row = (await get()).data.find((r:any) => r.sessionId === 'trigger-1');
+    assert((await post('/' + row.invocationId + '/cancel')).success);
+    assert.equal((await active).error?.code, 'USER_STOPPED');
+    assert.equal((await automate('trigger-1')).error?.code, 'USER_STOPPED');
+    const ended = () => db.prepare('SELECT ended_at FROM tool_suppressions WHERE invocation=?')
+      .pluck().get(row.invocationId);
+    assert.equal(ended(), null);
+    executor.finishAutomationTrigger('rule-2','trigger-1');
+    assert.equal(typeof ended(), 'number');
+    assert.equal((await automate('trigger-1')).error?.code, 'USER_STOPPED');
+  } finally {
+    for (const lease of release.leases) pool.release(lease);
+  }
+  assert((await executor.executeAutomation('rule-2',id,cap.name,{text:'[1]'},{sessionId:'trigger-2'})).success);
+  const running = (await post('', request)).data.invocationId;
+  await waitUntil(async () => (await get('/'+running)).data.state === 'running');
+  assert.equal((await get('/'+running)).data.cancellable, false);
+  assert.equal((await post('/'+running+'/cancel')).code, 'NOT_CANCELLABLE');
+  await waitUntil(async () => (await get('/'+running)).data.state === 'failed', 7000);
+  cap.job!.cancellableInFlight = previousCancellation;
   const original = cap.audience;
   cap.audience=['system'];
   assert(!adapter.getAllTools().some(t=>t.name===request.toolId));
@@ -1005,13 +1045,31 @@ async function verifyInvocations(f: Awaited<ReturnType<typeof jobHttpFixture>>, 
   assert((await post('/approvals/'+approvalId,{allow:true})).success);
   assert.equal((await changed).error?.code,'PERMISSION_DENIED');
   cap.risk='controlled-write';
+  for (const invalid of [[], ['missing'], ['text','text']]) {
+    cap.pathFields = invalid;
+    assert(!executor.visible(id,cap.name,'user'));
+  }
   cap.pathFields=['text'];
   assert(!(await grant('allow')).success);
   assert((await post('/grants',{toolId:id,version:descriptor.version,capability:cap.name,principal:'agent',
     mode:'allow',directory:f.directory})).success);
   assert.equal((await executor.executeAgent(id,cap.name,{text:process.cwd()},{sessionId:'paths'},'paths')).error?.code,
     'PERMISSION_DENIED');
+  const authorizePath = (text:string) => executor.invocations.policy.authorize(descriptor,cap,
+    {principal:'agent',runId:'paths'},'paths',{text},new AbortController().signal);
+  const file = f.directory + '/existing-file';
+  fs.writeFileSync(file,'test');
+  await authorizePath(file);
+  await authorizePath(f.directory);
+  assert.throws(() => authorizePath(f.directory + '/not-created'), /PERMISSION_DENIED/);
+  const link = f.directory + '/link';
+  fs.symlinkSync(file,link);
+  const recheck = await authorizePath(link);
+  fs.unlinkSync(link);
+  fs.symlinkSync(process.cwd(),link);
+  assert.throws(recheck,/PERMISSION_DENIED/);
   cap.pathFields=undefined;
+  assert(!executor.visible(id,cap.name,'user'));
   cap.risk=oldRisk;
 
   // Use the shipped video.info manifest but replace network access with a deterministic provider.

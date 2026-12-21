@@ -18,16 +18,35 @@ const defaults = {
 export interface PolicyDeclaration {
   audience?: readonly Actor[];
   risk?: keyof typeof defaults;
+  /** Names of string inputs referring to existing directories or regular files. */
   pathFields?: readonly string[];
 }
 
-export function validPolicy(c: PolicyDeclaration) {
+export function validPolicy(
+  c: PolicyDeclaration & {
+    parameters?: Record<string, unknown>;
+    parametersSchema?: Record<string, unknown>;
+  },
+) {
+  const fields = c.pathFields;
+  const schema = c.parametersSchema ?? c.parameters;
+  if (c.risk === 'controlled-write' && !fields?.length) return false;
   return (
     (c.risk === undefined || (typeof c.risk === 'string' && Object.hasOwn(defaults, c.risk))) &&
     (c.audience === undefined ||
       (Array.isArray(c.audience) && c.audience.every((a) => actors.includes(a)))) &&
     (c.pathFields === undefined ||
-      (Array.isArray(c.pathFields) && c.pathFields.every((k) => typeof k === 'string' && k.length)))
+      (Array.isArray(fields) &&
+        fields.length > 0 &&
+        new Set(fields).size === fields.length &&
+        fields.every(
+          (k) =>
+            typeof k === 'string' &&
+            !!k.trim() &&
+            !!schema &&
+            Object.hasOwn(schema, k) &&
+            (schema[k] as { type?: unknown } | undefined)?.type === 'string',
+        )))
   );
 }
 
@@ -67,6 +86,24 @@ export class ToolPolicy {
       CREATE TABLE IF NOT EXISTS tool_suppressions (
       scope TEXT, request TEXT, invocation TEXT, tool TEXT, capability TEXT, args_digest TEXT, stopped_at INTEGER,
       PRIMARY KEY(scope,request,invocation));`);
+    const columns = db.pragma('table_info(tool_suppressions)') as { name: string }[];
+    if (!columns.some((column) => column.name === 'ended_at'))
+      db.exec('ALTER TABLE tool_suppressions ADD COLUMN ended_at INTEGER');
+    db.exec('CREATE INDEX IF NOT EXISTS suppression_expiry ON tool_suppressions(scope, ended_at)');
+  }
+
+  // Only the enclosing run or trigger can start the retention clock, never an individual tool call.
+  finishRequest(caller: ToolCaller, session: string) {
+    const key = logicalRequest(caller, session);
+    if (!key) return;
+    this.db
+      .prepare(
+        `UPDATE tool_suppressions SET ended_at=?
+      WHERE scope=? AND request=? AND ended_at IS NULL AND EXISTS (
+        SELECT 1 FROM tool_invocations WHERE invocation_id=tool_suppressions.invocation
+        AND scope_key=tool_suppressions.scope AND state='cancelled' AND finished_at IS NOT NULL)`,
+      )
+      .run(Date.now(), this.scope, key);
   }
 
   suppress(
@@ -76,7 +113,9 @@ export class ToolPolicy {
     const key = logicalRequest(req.caller, req.sessionId);
     if (!key) return false;
     this.db
-      .prepare('INSERT OR IGNORE INTO tool_suppressions VALUES (?,?,?,?,?,?,?)')
+      .prepare(
+        'INSERT OR IGNORE INTO tool_suppressions (scope,request,invocation,tool,capability,args_digest,stopped_at) VALUES (?,?,?,?,?,?,?)',
+      )
       .run(this.scope, key, id, req.toolId, req.capability, req.argsDigest, Date.now());
     return true;
   }
@@ -144,7 +183,7 @@ export class ToolPolicy {
     let root: string | null = null;
     if (directory) {
       try {
-        root = realpathSync(directory);
+        root = realpathSync.native(directory);
         if (!statSync(root).isDirectory()) throw Error();
       } catch {
         throw Error('INVALID_INPUT');
@@ -192,12 +231,17 @@ export class ToolPolicy {
         argsDigest !== digest(params)
       )
         throw Error('PERMISSION_DENIED');
-      if (grant.directory)
+      if (grant.directory || c.risk === 'controlled-write')
         for (const field of c.pathFields ?? []) {
           const value = params[field];
           try {
             if (typeof value !== 'string' || !isAbsolute(value)) throw Error();
-            const path = relative(grant.directory, realpathSync(value));
+            const targetPath = realpathSync.native(value);
+            const stat = statSync(targetPath);
+            if (!stat.isDirectory() && !stat.isFile()) throw Error();
+            if (!grant.directory) continue;
+            if (realpathSync.native(grant.directory) !== grant.directory) throw Error();
+            const path = relative(grant.directory, targetPath);
             if (path === '..' || path.startsWith('..' + sep) || isAbsolute(path)) throw Error();
           } catch {
             throw Error('PERMISSION_DENIED');

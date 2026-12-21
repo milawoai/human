@@ -320,6 +320,11 @@ export class JobHistory {
     const ids = jobTransaction(this.db, () => {
       const policy = this.policy();
       if (!policy.enabled || policy.revision !== current.revision) return [];
+      // Standalone Job hosts may have no invocation schema. Unknown/active vetoes never expire.
+      if ((this.db.pragma('table_info(tool_suppressions)') as {name:string}[]).some(c => c.name === 'ended_at')) {
+        this.db.prepare('DELETE FROM tool_suppressions WHERE scope=? AND ended_at <= ?')
+          .run(this.scope, now - policy.days * day);
+      }
       const due = this.eligible(policy, now);
       const batch = this.deleteRows(due.slice(0, 100));
       this.db

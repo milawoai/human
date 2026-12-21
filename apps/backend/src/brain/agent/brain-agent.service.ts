@@ -358,6 +358,7 @@ export class BrainAgentService implements OnModuleInit, InternalCommandHandler {
       throw error;
     } finally {
       this.runs.finish(runId, runError);
+      this.toolAdapterService?.finishRun?.(sessionId, runId);
       this.publishRunState(runId);
     }
   }

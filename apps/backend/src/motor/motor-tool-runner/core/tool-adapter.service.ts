@@ -154,6 +154,14 @@ export class ToolAdapterService {
     return this.getAllTools(hooks);
   }
 
+  finishRun(sessionId: string, runId: string) {
+    try {
+      this.executor.invocations.policy.finishRequest({ principal: 'agent', runId }, sessionId);
+    } catch {
+      this.logger.warn('停止记录未标记结束，保留压制');
+    }
+  }
+
   /**
    * 内部执行函数，供 AgentToolAdapter 调用
    */

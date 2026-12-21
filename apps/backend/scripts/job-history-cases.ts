@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path';
 import { DurableWorkspaceExecutor } from '../src/brain/agent/worker/durable-workspace-executor';
 import assert from 'node:assert/strict';
 import { jobDatabase } from '../src/motor/jobs/persistence/job-database';
+import { ToolPolicy } from '../src/motor/policy/tool-policy';
 import { JobHistory } from '../src/motor/jobs/persistence/job-history';
 import { dispatchFixture, input } from '../src/motor/jobs/tests/job-dispatch.fixture';
 import { JobRepository } from '../src/motor/jobs/persistence/job.repository';
@@ -119,9 +120,23 @@ export async function historyCases() {
     assert.equal(new JobHistory(db, 'fixture-owner', 'scope', durable).retry(), 0);
     assert.ok(existsSync(outside) && !existsSync(dir));
     const now = 100 * 86400000;
+    // Upgrade an existing M2 table without expiring legacy vetoes of unknown age/status.
+    db.exec(`CREATE TABLE tool_suppressions (
+      scope TEXT, request TEXT, invocation TEXT, tool TEXT, capability TEXT, args_digest TEXT, stopped_at INTEGER,
+      PRIMARY KEY(scope,request,invocation));
+      INSERT INTO tool_suppressions VALUES ('scope','old','legacy','tool','cap',NULL,1)`);
+    new ToolPolicy(db, 'scope');
+    const record = db.prepare(`INSERT INTO tool_suppressions(scope,request,invocation,ended_at)
+      VALUES (?, 'request', ?, ?)`);
+    record.run('scope', 'active', null);
+    record.run('scope', 'old', 1);
+    record.run('scope', 'recent', now);
+    record.run('other', 'foreign', 1);
+    const remaining = () => db.prepare('SELECT invocation FROM tool_suppressions ORDER BY invocation').pluck().all();
     const defaults = history.policy();
     assert.equal(defaults.enabled, false);
     assert.deepEqual(history.runDue(now), []);
+    assert.equal(remaining().length, 5);
     assert.equal(history.preview(filter).count, 205);
     assert.throws(() => history.savePolicy({ enabled: true, days: 0, limit: 10, keepFailures: true, revision: 0 }), {
       code: 'JOB_INVALID_INPUT',
@@ -132,6 +147,7 @@ export async function historyCases() {
     history.savePolicy({ token: proposed.token });
     assert.throws(() => history.savePolicy({ token: proposed.token }), { code: 'JOB_STALE_VERSION' });
     assert.deepEqual(history.runDue(now), [keep]);
+    assert.deepEqual(remaining(), ['active', 'foreign', 'legacy', 'recent']);
     assert.equal(history.preview(filter).count, 205);
     const window = history.previewPolicy({ ...policy, revision: 1, keepFailures: false, days: 120, limit: 5 }, now);
     assert.equal(window.count, 201);
@@ -143,6 +159,7 @@ export async function historyCases() {
     assert.equal(history.preview(filter).count, 4);
     assert.equal(history.runDue(now + 3600000).length, 0);
     assert.equal(history.runDue(now + 121 * 86400000).length, 4);
+    assert.deepEqual(remaining(), ['active', 'foreign', 'legacy']);
     assert.equal(repo.get('scope', protectedId).state, 'succeeded');
     const restored = new JobHistory(db, 'fixture-owner', 'scope');
     assert.equal(restored.policy().enabled, true);

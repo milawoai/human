@@ -132,8 +132,13 @@ export class ToolExecutor {
 
   executeAutomation(ruleId: string, toolId: string, capability: string, params: Record<string, unknown>,
     context: ToolContext) {
-    if (!ruleId.trim()) throw Error('INVALID_RULE');
+    // The scheduler must reuse sessionId for retries of one trigger only.
+    if (!ruleId.trim() || !context.sessionId?.trim()) throw Error('INVALID_RULE');
     return this.tracked({ principal: 'automation', ruleId }, toolId, capability, params, context);
+  }
+
+  finishAutomationTrigger(ruleId: string, triggerId: string) {
+    this.invocations.policy.finishRequest({ principal: 'automation', ruleId }, triggerId);
   }
 
   private async tracked(caller: ToolCaller, toolId: string, capability: string,
@@ -337,11 +342,11 @@ export class ToolExecutor {
         if (resourceLeases === undefined) {
           acquired = await this.pool.acquireInteractiveAll(requirements,
             { class: 'interactive', ownerId: sessionId, label: tool.descriptor.name },
-            { timeoutMs: interactiveWaitTimeoutMs ?? 4000, signal });
+            { timeoutMs: interactiveWaitTimeoutMs ?? 4000, signal: invocation.signal });
         }
         const check = () => {
           verifyGrant();
-          signal?.throwIfAborted();
+          invocation.signal.throwIfAborted();
           if (this.registry.get(toolId) !== tool || !['ready', 'running'].includes(tool.status)) {
             throw new Error('TOOL_STOPPED');
           }

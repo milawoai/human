@@ -58,6 +58,7 @@ interface InvocationRow {
 type Active = {
   request: Request;
   veto?: boolean;
+  dispatched: boolean;
   controller: AbortController;
   cancellable: boolean;
   job: boolean;
@@ -141,7 +142,7 @@ export class ToolInvocationLedger {
     const entry = this.active.get(id);
     if (!entry) throw Error('INVOCATION_NOT_ACTIVE');
     if (entry.job) throw Error('USE_JOB_CANCEL');
-    if (!entry.cancellable) throw Error('NOT_CANCELLABLE');
+    if (entry.dispatched && !entry.cancellable) throw Error('NOT_CANCELLABLE');
     if (!entry.stopping) entry.veto = this.policy.suppress(id, entry.request);
     this.stop(id, 'cancelled');
     return this.get(id);
@@ -151,7 +152,7 @@ export class ToolInvocationLedger {
     if (!row) throw Error('INVOCATION_NOT_FOUND');
     const record = row as InvocationRow;
     const active = this.active.get(record.invocationId);
-    return { ...record, cancellable: !!active && !active.job && active.cancellable && !active.stopping };
+    return { ...record, cancellable: !!active && !active.job && (!active.dispatched || active.cancellable) && !active.stopping };
   }
 
   list() {
@@ -195,7 +196,7 @@ export class ToolInvocationLedger {
     const caller = request.caller;
     const jobId = caller.principal === 'user' ? caller.jobId : undefined;
     const entry: Active = {
-      request, controller: new AbortController(),
+      dispatched: false, request, controller: new AbortController(),
       cancellable: request.cancellable,
       job: !!jobId,
     };
@@ -237,6 +238,9 @@ export class ToolInvocationLedger {
           AND (completed IS NULL OR completed<=?) AND finished_at IS NULL`).run(completed,total,id,completed);
       },
       running: () => {
+        // No await between the final withdrawal check and the dispatch transition.
+        entry.controller.signal.throwIfAborted();
+        entry.dispatched = true;
         if (request.timeoutMs) timer = setTimeout(() => this.stop(id, 'timeout'), request.timeoutMs);
         this.db
           .prepare("UPDATE tool_invocations SET state='running' WHERE invocation_id=? AND state='waiting'")
@@ -296,7 +300,7 @@ export class ToolInvocationLedger {
   async onModuleDestroy() {
     this.closing = true;
     for (const [id, entry] of this.active) {
-      if (!entry.job && entry.cancellable) this.stop(id, 'cancelled');
+      if (!entry.job && (!entry.dispatched || entry.cancellable)) this.stop(id, 'cancelled');
     }
     this.results.clear();
     if (this.pending.size) {
