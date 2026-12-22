@@ -1,3 +1,5 @@
+import { isAbsolute } from 'node:path';
+import { download } from './download';
 import { Failure, runCli } from './cli';
 import { inspectRedirects, publicResultUrl, validate } from './network';
 
@@ -9,12 +11,21 @@ const hints: Record<string, string> = {
 const text = (v: unknown, max: number) =>
   typeof v === 'string' ? Array.from(v.trim()).slice(0, max).join('') : '';
 function validateInput(capability: string, params: Record<string, unknown>) {
+  if (capability === 'video.download') {
+    if (Object.keys(params).some(k => !['url','outputDir'].includes(k)) ||
+        typeof params.outputDir !== 'string' || !isAbsolute(params.outputDir))
+      throw new Failure('INVALID_DOWNLOAD_DIR', '请选择已有的下载目录');
+    return validate(params.url);
+  }
   if (capability !== 'video.info' || Object.keys(params).some((k) => k !== 'url'))
     throw new Failure('INVALID_INPUT', '仅支持单个视频链接');
   return validate(params.url);
 }
-async function extract(url: URL, signal: AbortSignal) {
+async function extract(url: URL, signal: AbortSignal, outputDir?: string) {
   const proxy = await inspectRedirects(url, signal);
+  const install = hints[process.platform] ?? '请参考 yt-dlp 官方安装说明';
+  const env = proxy ? { ...process.env, https_proxy: proxy, HTTPS_PROXY: proxy, no_proxy: '', NO_PROXY: '' } : process.env;
+  if (outputDir) return download(url, outputDir, signal, install, env);
   const raw = await runCli(
     'yt-dlp',
     [
@@ -27,10 +38,10 @@ async function extract(url: URL, signal: AbortSignal) {
       url.href,
     ],
     signal,
-    hints[process.platform] ?? '请参考 yt-dlp 官方安装说明',
+    install,
     2 * 1024 * 1024,
     64 * 1024,
-    proxy ? { ...process.env, https_proxy: proxy, HTTPS_PROXY: proxy, no_proxy: '', NO_PROXY: '' } : undefined,
+    env,
   );
   let info;
   try {
@@ -70,10 +81,11 @@ export function create() {
           params: Record<string, unknown>,
           context: { signal?: AbortSignal },
         ) {
-          const timer = AbortSignal.timeout(30000);
+          const downloading = capability === 'video.download';
+          const timer = AbortSignal.timeout(downloading ? 1800000 : 30000);
           const signal = context.signal ? AbortSignal.any([context.signal, timer]) : timer;
           try {
-            const data = await extract(validateInput(capability, params), signal);
+            const data = await extract(validateInput(capability, params), signal, downloading ? params.outputDir as string : undefined);
             signal.throwIfAborted();
             return { success: true, data };
           } catch (e) {

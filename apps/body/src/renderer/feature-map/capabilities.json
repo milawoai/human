@@ -746,7 +746,7 @@
     },
     {
       "id": "video-info",
-      "title": "提取公开视频信息",
+      "title": "公开视频信息与下载",
       "category": "任务与执行",
       "implementation": "wired",
       "desktopExposure": "limited",
@@ -763,7 +763,8 @@
       "maintainer": {
         "tracking": [
           "human-1tr",
-          "human-97b"
+          "human-97b",
+          "human-ie6"
         ],
         "evidence": [
           "packages/human-tools/yt-dlp-tool/README.md",
@@ -778,12 +779,12 @@
           "http:POST /runtime/tool-invocations",
           "http:POST /runtime/plan-jobs"
         ],
-        "expansion": "yt-dlp.video.info@1.0 已迁入正式「工具中心」（工具箱一键直调或转后台 + 插件管理可视化登记/体检/授权）。"
+        "expansion": "yt-dlp.video.info@1.0 与用户专用 video.download@1.0 已接入正式「工具中心」（工具箱一键直调或转后台 + 插件管理可视化登记/体检/授权）。"
       },
       "user": {
-        "summary": "读取单个公开视频的标题、作者、时长和网页地址，不下载视频文件。",
+        "summary": "可分别提取视频信息或下载单个公开视频，下载成功后展示本地保存路径，支持复制和打开位置。",
         "entry": "托盘或 Live2D 右键 → 工具中心 → 插件管理（体检安装 yt-dlp 并启用授权）→ 工具箱填入链接一步运行。",
-        "limits": "只接受公开网络链接，请勿提交私密链接。macOS 虚拟 DNS 下，部分视频站点需可信的本机系统 HTTPS 代理。时长未知时显示为 0。"
+        "limits": "下载需选择已有可写目录，仅保存有权下载的视频。只接受公开网络链接，请勿提交私密链接。macOS 虚拟 DNS 下，部分视频站点需可信的本机系统 HTTPS 代理。时长未知时显示为 0。"
       }
     },
     {

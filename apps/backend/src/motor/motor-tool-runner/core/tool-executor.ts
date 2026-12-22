@@ -711,7 +711,8 @@ export class ToolExecutor {
       this.logger.error(`工具执行失败: ${toolId}.${capability}`);
 
       const code = signal?.aborted ? ToolErrorCodes.CANCELLED :
-        ['USER_STOPPED','PERMISSION_DENIED','RESOURCE_WAIT_TIMEOUT', 'RESOURCE_LEASE_INVALID', 'TOOL_STOPPED'].includes(errorMessage)
+        ['USER_STOPPED','PERMISSION_DENIED','RESOURCE_WAIT_TIMEOUT', 'RESOURCE_LEASE_INVALID', 'TOOL_STOPPED',
+          'PATH_ESCAPE', 'TOOL_CONFIG_CHANGED', 'DEVELOPMENT_RESTART_REQUIRED', 'TOOL_UNAVAILABLE'].includes(errorMessage)
           ? errorMessage : ToolErrorCodes.EXECUTION_ERROR;
       const friendlyMessages: Record<string, string> = {
         RESOURCE_WAIT_TIMEOUT: '工具所需资源正被其他任务占用，等待超时，请稍后再试',

@@ -1185,10 +1185,11 @@ async function verifyInvocations(f: Awaited<ReturnType<typeof jobHttpFixture>>, 
   const capability = video.capabilities[0];
   const output = { title: 'offline', uploader: 'fixture', duration: 10, webpageUrl: 'https://example.org/video' };
   await registry.register({
-    descriptor: { ...video, config: {}, capabilities: [{ ...capability,
-      parametersSchema: capability.parameters, returnsSchema: capability.returns }] },
+    descriptor: { ...video, config: {}, capabilities: video.capabilities.map((c:any) => ({
+      ...c, parametersSchema: c.parameters, returnsSchema: c.returns })) },
     status: 'idle',
-    async execute() { return { success: true, data: output }; },
+    async execute(name) { return { success: true, data: name === 'video.download'
+      ? {filePath: f.directory + '/demo.mp4', sizeBytes: 123} : output }; },
   });
   try {
     const toolId = video.id + '.' + capability.name;
@@ -1196,6 +1197,14 @@ async function verifyInvocations(f: Awaited<ReturnType<typeof jobHttpFixture>>, 
     const call = (await post('', { toolId, version: capability.job.version, inputs })).data.invocationId;
     await waitUntil(async () => (await get('/' + call)).data.state === 'succeeded');
     assert.deepEqual((await get('/' + call + '/result')).data, output);
+    const downloadId = 'yt-dlp.video.download';
+    const download = (await get('/tools')).data.find((t:any) => t.toolId === downloadId);
+    assert.equal(download.inputMeta.outputDir.pathKind, 'directory');
+    assert(!executor.visible(video.id,'video.download','agent'));
+    const saved = (await post('', {toolId: downloadId, version: download.version,
+      inputs: {...inputs, outputDir: f.directory}})).data.invocationId;
+    await waitUntil(async () => (await get('/' + saved)).data.state === 'succeeded');
+    assert.equal((await get('/' + saved + '/result')).data.filePath, f.directory + '/demo.mp4');
     const videoTool = adapter.getAllTools(undefined, {sessionId:'chat',runId:'turn'}).find(t=>t.name === toolId)!;
     const modelResult = await videoTool.execute('tool-call', inputs);
     assert.deepEqual(modelResult.details, output);

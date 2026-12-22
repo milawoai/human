@@ -83,6 +83,41 @@
           "required": true
         }
       }
+    },
+    {
+      "name": "video.download",
+      "description": "下载视频",
+      "risk": "controlled-write",
+      "audience": ["user"],
+      "pathFields": ["outputDir"],
+      "resources": [{ "key": "instance:yt-dlp", "defaultCapacity": 1 }],
+      "job": {
+        "enabled": true,
+        "version": "1.0",
+        "timeoutMs": 1800000,
+        "cancellableInFlight": true,
+        "survivesHost": false
+      },
+      "parameters": {
+        "url": {
+          "type": "string",
+          "required": true,
+          "label": "公开视频链接",
+          "description": "下载单个有权保存的公开视频，优先选择自带音频的 MP4。",
+          "placeholder": "https://example.org/video/123"
+        },
+        "outputDir": {
+          "type": "string",
+          "required": true,
+          "label": "保存目录",
+          "pathKind": "directory",
+          "persist": true
+        }
+      },
+      "returns": {
+        "filePath": { "type": "string", "required": true },
+        "sizeBytes": { "type": "number", "required": true }
+      }
     }
   ]
 }

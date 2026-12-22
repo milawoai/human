@@ -1,10 +1,14 @@
-# 公开视频信息插件
+# 公开视频信息与下载插件
 
-`@human/yt-dlp-tool` 提供 `yt-dlp.video.info@1.0`。默认禁用，只提取一个视频的元数据。输入是公开 http/https 链接，不支持登录凭据、播放列表、下载或任意命令参数。链接可能进入任务历史并发送给目标网站及上游提取器，请勿提交包含私密信息的链接。
+`@human/yt-dlp-tool` 提供 `yt-dlp.video.info@1.0` 和 yt-dlp.video.download@1.0。默认禁用。输入是公开 http/https 链接，不支持登录凭据、播放列表或任意命令参数。链接可能进入任务历史并发送给目标网站及上游提取器，请勿提交包含私密信息的链接。
 
-## 接入评估
+## 下载视频
 
-1. 本次只提供一次性只读查询。标题必填，最多 500 个字符。作者按 uploader、channel、creator、extractor_key、未知作者依次回退，最多 200 个字符。时长四舍五入到秒，未知或无效为 0。网页地址无法通过公网 URL 和 DNS 检查时返回原输入的规范地址。
+仅用户可调用，输入 url 和已有可写目录 outputDir。仅保存有权下载的公开单视频。优先使用音视频合一的 MP4，其次 WebM 或其他受支持的单流，最长 30 分钟。部分仅提供分离音轨或需登录的站点无法下载。使用独立暂存目录、固定参数与随机文件名，返回 filePath 和 sizeBytes。取消或失败时清理本次暂存，已发布的文件会保留。更新已有登记时应同步包声明并重新加载后端。
+
+## 信息提取接入评估
+
+1. 信息提取提供一次性只读查询。标题必填，最多 500 个字符。作者按 uploader、channel、creator、extractor_key、未知作者依次回退，最多 200 个字符。时长四舍五入到秒，未知或无效为 0。网页地址无法通过公网 URL 和 DNS 检查时返回原输入的规范地址。
 2. 选择上游稳定 CLI。核对 [2025.06.30 README](https://github.com/yt-dlp/yt-dlp/blob/2025.06.30/README.md) 第 269、421、652、663、683 行及 [当前参数说明](https://github.com/yt-dlp/yt-dlp#usage-and-options)。此版本是审查快照，不是安装建议。固定参数为 `--ignore-config --no-playlist --dump-single-json --skip-download --no-warnings -- URL`，禁用用户配置和 shell 解释。
 3. 以进程关闭且 JSON 校验成功为完成。步骤 30 秒，取消时先 SIGTERM，2 秒后仍存活才 SIGKILL，等待 close。仅回收直接子进程，不承诺回收独立孙进程。
 4. 用户管理本机二进制，宿主仅启动本次调用。上游源码采用 [Unlicense](https://github.com/yt-dlp/yt-dlp/blob/master/LICENSE)，发行文件可能含其他许可的组件。本包不分发上游程序。

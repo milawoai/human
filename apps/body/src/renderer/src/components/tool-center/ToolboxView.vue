@@ -648,7 +648,12 @@ function copyAllOutputs() {
           </div>
         </div>
 
-        <details v-if="partitioned.persistFields.length" class="tb-persist-box">
+        <details
+          v-if="partitioned.persistFields.length"
+          :key="selectedTool.toolId"
+          class="tb-persist-box"
+          :open="partitioned.persistFields.some(field => field.meta?.required && field.meta.pathKind)"
+        >
           <summary>
             常用偏好设置（自动记住 · {{ partitioned.persistFields.length }} 项）
           </summary>
@@ -848,7 +853,7 @@ function copyAllOutputs() {
 
         <dl v-if="outputEntries.length" class="tb-kv-grid">
           <div v-for="[key, val] in outputEntries" :key="key" class="tb-kv-row">
-            <dt>{{ key }}</dt>
+            <dt>{{ key === 'filePath' ? '本地保存路径' : key === 'sizeBytes' ? '文件大小（字节）' : key }}</dt>
             <dd>
               <a
                 v-if="isHttpUrl(val)"

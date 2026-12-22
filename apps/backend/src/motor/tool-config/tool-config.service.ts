@@ -183,6 +183,7 @@ export class ToolConfigService {
     exportName: string | undefined,
     toolId: string,
     origin?: ToolConfig['origin'], development?: ToolConfig['development'],
+    reportLoadFailure = false,
   ): Promise<BuiltinToolProvider | null> {
     try {
       // 经 PluginResolver 解析入口（宿主 node_modules → 插件根目录 ~/.ai_secretary/plugins），
@@ -227,6 +228,9 @@ export class ToolConfigService {
       this.logger.error(
         `工具 ${toolId} 动态加载 provider 异常 (${moduleName}): ${error instanceof Error ? error.message : String(error)}`,
       );
+      if (reportLoadFailure && error instanceof Error &&
+          ['PATH_ESCAPE', 'TOOL_CONFIG_CHANGED', 'DEVELOPMENT_RESTART_REQUIRED'].includes(error.message))
+        throw error;
       return null;
     }
   }
@@ -729,7 +733,7 @@ export class ToolConfigService {
         if (!this.contractRegistry.validateTool(descriptor).ok) throw Error('INVALID_CONTRACT');
         const factory = async () => {
           const provider = config.providerModule ? await this.loadProviderFromModule(
-            config.providerModule, config.providerExport, item.id, config.origin, config.development) : undefined;
+            config.providerModule, config.providerExport, item.id, config.origin, config.development, true) : undefined;
           if (config.providerModule && provider?.providerId !== item.id) throw Error('TOOL_UNAVAILABLE');
           return this.toToolInstance(structuredClone(config), provider ? [provider] : providers);
         };

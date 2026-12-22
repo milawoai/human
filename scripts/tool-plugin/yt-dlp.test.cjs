@@ -23,6 +23,13 @@ if(mode==='wait'||mode==='stubborn'){
   fs.writeFileSync(${JSON.stringify(pidFile)},String(process.pid));
   setInterval(()=>{},500);
 }else if(mode==='stderr')process.stderr.write('界'.repeat(23000));
+else if(mode.startsWith('download')){
+  const dir=process.argv[process.argv.indexOf('--paths')+1];
+  const out=dir+'/video.mp4';
+  if(mode==='download-link')fs.symlinkSync(__filename,out);
+  else if(mode!=='download-missing')fs.writeFileSync(out,'video');
+  console.log(JSON.stringify(mode==='download-escape'?__filename:out));
+}
 else if(mode==='overflow')process.stdout.write('x'.repeat(2097153));
 else if(mode==='bad')process.stdout.write('{');
 else if(mode==='fail'){process.stderr.write('private diagnostics');process.exitCode=1;}
@@ -287,4 +294,28 @@ test('synthetic DNS requires a local system proxy and an exact approved HTTPS ho
   assert.equal((await execute(url)).error.code, 'SSRF_BLOCKED');
   assert(!fs.existsSync(trace));
   assert.equal((await execute(url)).success, true);
+});
+
+test('download publishes a single verified file and cleans temporary files', async () => {
+  const outputDir = fs.realpathSync(base) + '/视频 folder';
+  fs.mkdirSync(outputDir);
+  const run = () => tool.execute('video.download', { url: valid, outputDir }, {});
+  for (const mode of ['download-escape','download-link','download-missing']) {
+    process.env.MOCK_MODE = mode;
+    assert.equal((await run()).error.code, 'INVALID_OUTPUT');
+    assert.deepEqual(fs.readdirSync(outputDir), []);
+  }
+  process.env.MOCK_MODE = 'download';
+  const {data} = await run();
+  assert.equal(path.dirname(data.filePath), outputDir);
+  assert.equal(data.sizeBytes, 5);
+  assert.equal(fs.readFileSync(data.filePath, 'utf8'), 'video');
+  const args = JSON.parse(fs.readFileSync(trace, 'utf8'));
+  assert(!args.includes('--skip-download'));
+  assert(args.includes('after_move:%(filepath)j'));
+  assert.deepEqual(args.slice(-2), ['--',valid]);
+  assert.notEqual((await run()).data.filePath,data.filePath);
+  assert.equal(fs.readdirSync(outputDir).length,2);
+  assert.equal(tool.validate('video.download',{url:valid,outputDir:'relative'}),'INVALID_DOWNLOAD_DIR');
+  assert.equal(tool.validate('video.download',{url:'http://localhost/',outputDir}),'SSRF_BLOCKED');
 });

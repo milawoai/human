@@ -60,14 +60,14 @@ app.whenReady().then(async () => {
         if (channel === 'toolCenter-request' && args[0] === 'activity-snapshot')
           return { success: true, data: { invocations: [], approvals: [], runtimes: [] } }
         if (channel === 'toolCenter-request' && args[0] === 'catalog') return { success: true, data: [
-          { toolId:'demo.read', version:'1', name:'读取示例', inputs:{}, outputs:{title:'string'}, cancellable:true }
+          { toolId:'demo.read', version:'1', name:'读取示例', inputs:{}, outputs:{title:'string',filePath:'string'}, cancellable:true }
         ] }
         if (channel === 'toolCenter-request' && args[0] === 'submit')
           return { success:true, data:{ invocationId:'demo' } }
         if (channel === 'toolCenter-request' && args[0] === 'invocation')
           return { success:true, data:{ invocationId:'demo', state:'succeeded' } }
         if (channel === 'toolCenter-request' && args[0] === 'result')
-          return { success:true, data:{ title:'示例工具结果' } }
+          return { success:true, data:{ title:'示例工具结果', filePath:'/tmp/测试 视频/example.mp4' } }
         if (channel === 'toolCenter-request') return { success: true, data: [] }
         if (channel === 'agent-listSessions') return { success: true, data: [] }
         if (channel === 'agent-requestPlanJob' && args[0] === 'result' && args[1] === 'sample') {
@@ -163,6 +163,9 @@ app.whenReady().then(async () => {
     center.webContents.send('tools:refresh', true)
     await sleep(500)
     assert.match(await center.webContents.executeJavaScript("document.querySelector('.tc-root').innerText"), /示例工具结果/)
+    const saved = await center.webContents.executeJavaScript("document.querySelector('.tb-kv-grid').innerText")
+    for (const text of ['本地保存路径', '/tmp/测试 视频/example.mp4', '复制', '打开位置'])
+      assert(saved.includes(text), text)
     await panel.verify(agent)
     writeFileSync('/private/tmp/human-plan-dark.png', (await agent.webContents.capturePage()).toPNG())
     const spatialOverride = await windows[1].webContents.insertCSS(':root { --human-space-page: 48px !important; }')
