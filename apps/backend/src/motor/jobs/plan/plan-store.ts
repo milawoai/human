@@ -11,7 +11,7 @@ import { parseWaitingSnapshot } from '../persistence/job-row';
 import { fingerprintPlanRequest, parsePlanRequest, type PlanRequest, type PlanStep, type PlanValue } from './plan-contract';
 
 export interface PlanSource {
-  kind: 'conversation' | 'test';
+  kind: 'conversation' | 'test' | 'toolbox';
   conversationId?: string;
   triggerId?: string;
 }

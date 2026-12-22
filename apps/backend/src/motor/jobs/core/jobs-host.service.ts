@@ -100,12 +100,13 @@ export class JobsHostService implements OnModuleInit, OnApplicationBootstrap, Be
       this.queueRepo = store.queue;
       const diagnostic = () => this.logger.warn('Job scheduler operation failed; inspect persisted state');
       const changed = (scope: string, id: string) => {
+        this.plans?.settleToolbox(scope, id);
         if (scope === this.scopeKey) this.events.changed(this.eventSnapshot(scope, id));
       };
       this.scheduler = new JobSchedulerService(store.queue, store.ownerInstanceId, this.pool, limits.running, item => {
         if (item.scopeKey !== this.scopeKey) throw new Error('Deployment scope changed');
         if (item.kind !== 'execution-plan') return legacy.unit(item);
-        this.checkPlanAccess();
+        if (!this.plans!.hasToolboxJob(item.jobId)) this.checkPlanAccess();
         return this.plans!.unit(item);
       }, diagnostic, item => changed(item.scopeKey, item.jobId));
       this.plans = new LocalPlanRunner(store, diagnostic, this.planTools, this.pool,
@@ -220,6 +221,11 @@ export class JobsHostService implements OnModuleInit, OnApplicationBootstrap, Be
       toolId, version, name, inputs, ...(description && { description }), ...(inputMeta && { inputMeta }),
     }));
   }
+  submitToolbox(tool: import('../plan/plan-tools').PlanTool) {
+    this.ready();
+    return this.plans!.submitToolbox(this.scopeKey, tool);
+  }
+
   submitPlan(request: unknown) {
     this.checkPlanAccess();
     return this.plans!.submit(this.scopeKey, request);

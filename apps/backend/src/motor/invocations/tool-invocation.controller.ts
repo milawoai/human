@@ -1,3 +1,6 @@
+import { ModuleRef } from '@nestjs/core';
+import { JobsHostService } from '../jobs/core/jobs-host.service';
+import { JobError } from '../jobs/jobs.errors';
 import { Controller, Get, HttpCode, Param, Post, Req, UnauthorizedException } from '@nestjs/common';
 import type { Request } from 'express';
 import { isOwnerHttpRequest } from '../../runtime/owner-request';
@@ -19,6 +22,7 @@ const errors: Record<string, string> = {
 @Controller('runtime/tool-invocations')
 export class ToolInvocationController {
   constructor(
+    private readonly modules: ModuleRef,
     private readonly runtime: RuntimeService,
     private readonly executor: ToolExecutor,
   ) {}
@@ -29,6 +33,7 @@ export class ToolInvocationController {
     try {
       return { success: true, data: action() };
     } catch (e) {
+      if (e instanceof JobError) return { success: false, code: e.code, msg: e.message };
       const code =
         e instanceof Error && Object.hasOwn(errors, e.message) ? e.message : 'INVOCATION_STORAGE_BUSY';
       return { success: false, code, msg: errors[code] };
@@ -71,12 +76,17 @@ export class ToolInvocationController {
   @Post()
   @HttpCode(202)
   submit(@Req() req: Request) {
-    return this.owner(req, () => this.executor.submitDirect(req.body));
+    return this.owner(req, () => this.executor.submitDirect(req.body, this.modules.get(JobsHostService, { strict: false })));
   }
 
   @Get()
   list(@Req() req: Request) {
     return this.owner(req, () => this.executor.invocations.list());
+  }
+
+  @Get('jobs/:jobId')
+  jobReports(@Req() req: Request, @Param('jobId') jobId: string) {
+    return this.owner(req, () => this.executor.invocations.ownerJobReports(jobId));
   }
 
   @Get(':id')

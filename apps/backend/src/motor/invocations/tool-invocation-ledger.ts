@@ -1,4 +1,4 @@
-import { saveDownloadReport } from './download-report';
+import { saveToolReport, readToolReport, reportSummary, type ReportPolicy } from './tool-report';
 import { ToolProcesses, identifyProcess } from '../motor-tool-runner/core/tool-processes';
 import { Injectable, Optional } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
@@ -16,6 +16,8 @@ export type ToolCaller =
 
 import { ToolPolicy } from '../policy/tool-policy';
 type Request = {
+  cancelJob?: () => void;
+  reportPolicy?: ReportPolicy;
   argsDigest?: string;
   ownerBridge?: boolean;
   caller: ToolCaller;
@@ -29,6 +31,7 @@ type Request = {
 };
 
 export interface InvocationHandle {
+  diagnostic?: string;
   caller: ToolCaller;
   id: string;
   signal: AbortSignal;
@@ -101,6 +104,7 @@ export class ToolInvocationLedger {
       session_id TEXT, run_id TEXT, rule_id TEXT, tool_call_id TEXT, job_id TEXT, step_id TEXT,
       state TEXT NOT NULL, started_at INTEGER NOT NULL, finished_at INTEGER, error_code TEXT
     );
+    CREATE INDEX IF NOT EXISTS tool_invocations_job ON tool_invocations(scope_key, job_id);
     CREATE INDEX IF NOT EXISTS tool_invocations_history ON tool_invocations(scope_key, started_at DESC);
     CREATE INDEX IF NOT EXISTS tool_invocations_active ON tool_invocations(scope_key, host_id) WHERE finished_at IS NULL;`);
     const fields = this.db.pragma('table_info(tool_invocations)') as { name: string }[];
@@ -164,6 +168,7 @@ export class ToolInvocationLedger {
     if (!entry) throw Error('INVOCATION_NOT_ACTIVE');
     if (entry.job) throw Error('USE_JOB_CANCEL');
     if (entry.dispatched && !entry.cancellable) throw Error('NOT_CANCELLABLE');
+    if (entry.request.cancelJob && !entry.stopping) entry.request.cancelJob();
     if (!entry.stopping) entry.veto = this.policy.suppress(id, entry.request);
     this.stop(id, 'cancelled');
     return this.get(id);
@@ -205,15 +210,31 @@ export class ToolInvocationLedger {
     );
   }
 
+  private deleted(jobId: string | null) {
+    return jobId && !this.db.memory && this.db.prepare(
+      'SELECT 1 FROM motor_job_deletions WHERE scope_key=? AND job_id=?',
+    ).get(this.scope, jobId);
+  }
+
   ownerDetail(id: string) {
     const row = this.get(id);
-    const report = this.reports.get(id);
+    if (this.deleted(row.jobId)) throw Error('INVOCATION_NOT_FOUND');
+    const cached = this.reports.get(id);
+    const report = cached && !cached.path ? cached : (row.principal === 'user' && row.finishedAt && !this.db.memory
+      ? readToolReport(this.db.name, this.scope, row.finishedAt, id) : undefined);
     return report ? { ...row, report } : row;
+  }
+
+  ownerJobReports(jobId: string) {
+    const rows = this.db.prepare(`SELECT invocation_id AS id FROM tool_invocations
+      WHERE scope_key=? AND principal='user' AND job_id=? AND finished_at IS NOT NULL
+      ORDER BY started_at DESC LIMIT 20`).all(this.scope, jobId) as { id: string }[];
+    return rows.map(({id}) => this.ownerDetail(id));
   }
 
   ownerResult(id: string) {
     const item = this.results.get(id);
-    if (!item || item.expires <= Date.now()) {
+    if (!item || item.expires <= Date.now() || this.deleted(this.get(id).jobId)) {
       this.results.delete(id);
       throw Error('RESULT_UNAVAILABLE');
     }
@@ -230,7 +251,7 @@ export class ToolInvocationLedger {
       request,
       controller: new AbortController(),
       cancellable: request.cancellable,
-      job: !!jobId,
+      job: !!jobId && !request.cancelJob,
     };
     this.db
       .prepare(
@@ -301,7 +322,7 @@ export class ToolInvocationLedger {
         request.signal?.removeEventListener('abort', abort);
         this.active.delete(id);
       }
-      const direct = caller.principal === 'user' && jobId === undefined && !request.ownerBridge;
+      const direct = caller.principal === 'user' && !!request.cancelJob;
       if (entry.stopping) {
         const timedOut = entry.stopping === 'timeout';
         result = {
@@ -319,7 +340,7 @@ export class ToolInvocationLedger {
       if (direct && result.success && Buffer.byteLength(JSON.stringify(result.data) ?? '') > 65536)
         result = { success: false, error: { code: 'OUTPUT_LIMIT', message: '工具结果过大' } };
       const code = result.error?.code;
-      const state = entry.stopping === 'cancelled' ? 'cancelled' : result.success ? 'succeeded' : 'failed';
+      const state = entry.stopping === 'cancelled' || (direct && code === 'CANCELLED') ? 'cancelled' : result.success ? 'succeeded' : 'failed';
       if (this.closing && !this.db.open) return result;
       this.db
         .prepare(
@@ -331,23 +352,21 @@ export class ToolInvocationLedger {
           result.success ? null : code && /^[A-Z0-9_]{1,64}$/.test(code) ? code : 'EXECUTION_ERROR',
           id,
         );
-      if (!this.closing && direct && request.toolId === 'yt-dlp' && request.capability === 'video.download') {
-        const detail = result.success ? undefined : result.error?.message?.slice(0, 1100)
-          .replace(/[\r\n].*/s, '')
-          .replace(/\b[a-z]+:\/\/\S+|\S*[?=&@]\S*/gi, '[已隐藏]')
-          .replace(/(?:cookie|authorization|bearer|password|token|api[_-]?key|signature)\b.*/i, '[已隐藏]');
+      if (!this.closing && caller.principal === 'user' && !request.ownerBridge && request.reportPolicy) {
+        let detail: string | undefined;
         let path: string | undefined;
         try {
           const row = this.get(id);
-          const data = result.data as { filePath?: string; sizeBytes?: number } | undefined;
-          if (!this.db.memory) path = saveDownloadReport(this.db.name, this.scope, {
+          const summary = reportSummary(request.reportPolicy, result.success ? undefined : result.error?.message,
+            result.success ? result.data : undefined);
+          detail = summary.detail;
+          if (!this.db.memory) path = saveToolReport(this.db.name, this.scope, {
             invocationId: id, startedAt: row.startedAt, finishedAt: row.finishedAt!, elapsedMs: row.elapsedMs,
-            state, errorCode: row.errorCode, detail,
-            filePath: result.success ? data?.filePath : undefined,
-            sizeBytes: result.success ? data?.sizeBytes : undefined,
+            toolId: row.toolId, capability: row.capability, jobId: row.jobId, stepId: row.stepId,
+            state, errorCode: row.errorCode, ...summary,
           });
         } catch {
-          console.warn('下载报告未保存', id);
+          console.warn('工具报告未保存', id);
         }
         if (this.reports.size >= 100) this.reports.delete(this.reports.keys().next().value!);
         this.reports.set(id, { path, detail });

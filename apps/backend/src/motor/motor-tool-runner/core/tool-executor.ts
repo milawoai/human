@@ -215,6 +215,7 @@ export class ToolExecutor {
     const cap = this.registry.get(toolId)?.descriptor.capabilities.find(c => c.name === capability);
     const cancellable = cap?.job?.cancellableInFlight === true;
     return this.invocations.start({
+      reportPolicy: caller.principal === 'user' && caller.jobId ? { inputs: params, fields: cap?.parametersSchema, outputs: cap?.returnsSchema } : undefined,
       argsDigest: digest(params), ownerBridge: caller.principal === 'user' && !caller.jobId,
       caller, toolId, capability, sessionId: context.sessionId, toolCallId: context.toolCallId,
       signal: context.signal, cancellable,
@@ -222,12 +223,18 @@ export class ToolExecutor {
       { ...context, signal: cancellable ? handle.signal : context.signal }, handle, hooks)).completion;
   }
 
-  // Reuse the scalar and audio adapters without creating a Job or accepting a serialized lease.
-  private directTools(handle?: InvocationHandle, interactiveWaitTimeoutMs = 30000) {
+  // Only the scheduler can supply a toolbox step lease.
+  private directTools(handle?: InvocationHandle, step?: {
+    sessionId: string; stepId: string; resourceLeases: readonly ResourceLease[]; signal: AbortSignal;
+  }) {
     const target: Pick<ToolExecutor, 'executePlan'> = {
       executePlan: (id, cap, values, context) => {
         if (!handle) throw Error('INVOCATION_REQUIRED');
-        return this.executeCore(id, cap, values, { ...context, interactiveWaitTimeoutMs }, handle);
+        return this.executeCore(id, cap, values, { ...context, ...step }, handle).then(result => {
+          if (!result.success && typeof result.error?.message === 'string')
+            handle.diagnostic = result.error.message;
+          return result;
+        });
       },
     };
     const planSet = new Set(
@@ -250,6 +257,7 @@ export class ToolExecutor {
       outputs: Record<string, 'string' | 'number' | 'boolean'>;
       timeoutMs?: number;
       cancellable: boolean;
+      survivesHost?: boolean;
       planSupported: boolean;
       validate?: (values: Record<string, string | number | boolean>) => void;
       run: (
@@ -285,6 +293,7 @@ export class ToolExecutor {
         outputs: tts.outputs,
         timeoutMs: tts.timeoutMs,
         cancellable: tts.capabilities?.cancellableInFlight === true,
+        survivesHost: tts.capabilities?.survivesHost,
         planSupported: true,
         validate: (vals) => tts.validate?.(vals),
         run: (vals, invId, sig) =>
@@ -352,8 +361,7 @@ export class ToolExecutor {
               const rawCode = result.error?.code;
               throw new StepFailure(
                 typeof rawCode === 'string' && /^[A-Z0-9_]{1,64}$/.test(rawCode) ? rawCode : 'EXECUTION_ERROR',
-                fullId === 'yt-dlp.video.download' && typeof result.error?.message === 'string'
-                  ? result.error.message.slice(0, 1100) : '工具调用失败',
+                '工具调用失败',
               );
             }
             const data = result.data as Record<string, unknown>;
@@ -413,7 +421,7 @@ export class ToolExecutor {
     );
   }
 
-  submitDirect(body: Record<string, unknown>) {
+  submitDirect(body: Record<string, unknown>, jobs: import('../../jobs/core/jobs-host.service').JobsHostService) {
     if (!body || typeof body !== 'object' || Object.keys(body).some(k => !['toolId','version','inputs'].includes(k)))
       throw Error('INVALID_INPUT');
     const { toolId, version, inputs } = body;
@@ -445,23 +453,45 @@ export class ToolExecutor {
     const id = tool.providerInstanceId;
     const capability = tool.capability;
     const cancellable = tool.cancellable;
-    const { invocationId, completion } = this.invocations.start({
-      caller: { principal: 'user' }, toolId: id, capability, cancellable,
-      timeoutMs: cancellable ? tool.timeoutMs : undefined,
-    }, async handle => {
-      try {
-        const selected = this.directTools(handle, Math.min(tool.timeoutMs ?? 60000, 30000)).find(t => t.toolId === toolId && t.version === version)!;
+    const cap = this.registry.get(id)?.descriptor.capabilities.find(c => c.name === capability);
+    if (!cap) throw Error('TOOL_UNAVAILABLE');
+    let handle: InvocationHandle;
+    let data: ToolResult['data'];
+    const job = jobs.submitToolbox({
+      toolId: tool.toolId, version: tool.version, name: tool.name, providerInstanceId: id,
+      inputs: {}, outputs: { invocationId: 'string' }, resources: cap.resources,
+      timeoutMs: tool.timeoutMs, capabilities: { cancellableInFlight: cancellable, survivesHost: tool.survivesHost ?? cap.job?.survivesHost },
+      run: async (_, jobId, key, signal, leases) => {
+        const step = { sessionId: jobId, stepId: 'run', resourceLeases: leases!, signal };
+        const selected = this.directTools(handle, step).find(t => t.toolId === toolId && t.version === version);
+        if (!selected) throw new StepFailure('TOOL_UNAVAILABLE', '工具已不可用');
         selected.validate?.(values);
-        return { success: true, data: await selected.run(values, handle.id, handle.signal) };
-      } catch (error) {
-        const code = error instanceof StepFailure ? error.code : 'EXECUTION_ERROR';
-        const message = toolId === 'yt-dlp.video.download' && error instanceof StepFailure
-          ? error.message : '工具调用失败';
-        return { success: false, error: { code, message } };
-      }
+        data = await selected.run(values, key, signal);
+        if (Buffer.byteLength(JSON.stringify(data) ?? '') > 65536)
+          throw new StepFailure('OUTPUT_LIMIT', '工具结果过大');
+        return { invocationId: handle.id };
+      },
     });
-    void completion.catch(() => this.logger.error('工具调用账本结算失败 ' + invocationId));
-    return { invocationId };
+    try {
+      const { invocationId, completion } = this.invocations.start({
+        reportPolicy: { inputs: values, fields: tool.inputMeta, outputs: { ...tool.outputs, ...cap.returnsSchema } },
+        caller: { principal: 'user', jobId: job.jobId, stepId: 'run' }, toolId: id, capability, cancellable,
+        cancelJob: job.cancel,
+      }, async current => {
+        handle = current;
+        const terminal = await job.settled;
+        if (terminal.state === 'succeeded') return { success: true, data };
+        if (terminal.state === 'cancelled') return { success: false, error: { code: 'CANCELLED', message: '工具调用已取消' } };
+        const code = terminal.error?.code ?? 'EXECUTION_ERROR';
+        const message = code === 'TOOL_TIMEOUT' ? '工具调用超时' : current.diagnostic || terminal.error?.message || '工具调用失败';
+        return { success: false, error: { code, message } };
+      });
+      void completion.catch(() => this.logger.error('工具调用账本结算失败 ' + invocationId));
+      return { invocationId, jobId: job.jobId };
+    } catch (error) {
+      job.cancel();
+      throw error;
+    }
   }
 
   private async executeCore(
@@ -611,6 +641,7 @@ export class ToolExecutor {
           if (this.revokedInstances.has(tool) || this.draining.has(toolId)) throw Error('TOOL_STOPPED');
           verifyGrant();
           invocation.signal.throwIfAborted();
+          signal?.throwIfAborted();
           if (this.inspectInstance(toolId).fenced) throw Error('RESOURCE_WAIT_TIMEOUT');
           if (this.registry.get(toolId) !== tool || !['ready','running','unloaded','loading','releasing'].includes(tool.status)) {
             throw new Error('TOOL_STOPPED');

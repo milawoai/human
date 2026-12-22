@@ -1,3 +1,4 @@
+import { cleanupDeletedReports } from '../../invocations/tool-report';
 import { createHash, randomUUID } from 'node:crypto';
 import type { Database } from 'better-sqlite3';
 import { DURABLE_JOB_KIND } from '../jobs.types';
@@ -341,6 +342,7 @@ export class JobHistory {
 
   retry() {
     assertJobOwner(this.db, this.owner);
+    cleanupDeletedReports(this.db, this.scope);
     const pending = this.db
       .prepare('SELECT job_id FROM motor_job_deletions WHERE scope_key=? AND pending=1')
       .pluck()

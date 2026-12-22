@@ -103,7 +103,7 @@ export interface PendingApproval {
 }
 
 export interface InvocationRecord {
-  report?: { path?: string; detail?: string }
+  report?: { path?: string; detail?: string; output?: Record<string, string | number | boolean> }
   invocationId: string
   principal: 'user' | 'agent' | 'automation' | 'system'
   toolId: string

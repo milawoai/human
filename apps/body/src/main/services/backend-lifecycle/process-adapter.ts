@@ -196,6 +196,8 @@ export class ProcessBackendPorts implements BackendPorts {
         return call('POST', '/runtime/tool-invocations', value, 10000)
       case 'invocations':
         return call('GET', '/runtime/tool-invocations')
+      case 'job-reports':
+        return call('GET', `/runtime/tool-invocations/jobs/${assertUuid(value, '任务编号')}`)
       case 'invocation':
         return call('GET', `/runtime/tool-invocations/${assertUuid(value)}`)
       case 'result': {

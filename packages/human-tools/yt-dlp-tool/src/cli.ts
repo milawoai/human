@@ -9,6 +9,18 @@ export class Failure extends Error {
   }
 }
 
+// Only expose a bounded error line, never the command, stack or full stderr.
+function cliFailure(bin: string, code: number | null, stderr: string) {
+  const reason = stderr.replace(/\x1b\[[0-9;]*m/g, '').split(/[\r\n]/)
+    .reverse().find(line => /^ERROR:/i.test(line.trim()))?.trim()
+    .replace(/\b(?:https?|socks\w*|ftp):\S+/gi, '[链接]')
+    .replace(/(?:cookie|authorization|bearer|password|token|api[_-]?key|signature|proxy)\b.*/i, '[已隐藏]')
+    .slice(0, 2048)
+    .replace(/\S*[?=&@]\S*/g, '[已隐藏]')
+    .replace(/[\x00-\x1f\x7f]/g, '').slice(0, 1024);
+  return bin + '（' + (code === null ? '进程中断' : '退出码 ' + code) + '）' + (reason || '未返回错误详情');
+}
+
 export function runCli(
   bin: string,
   args: string[],
@@ -17,7 +29,6 @@ export function runCli(
   stdoutLimit = 64 * 1024,
   stderrLimit = 64 * 1024,
   env: NodeJS.ProcessEnv = process.env,
-  describeFailure?: (code: number | null, stderr: string) => string,
 ): Promise<string> {
   const cancelled = () => new Failure('CANCELLED', '操作已取消');
   if (signal?.aborted) return Promise.reject(cancelled());
@@ -59,13 +70,13 @@ export function runCli(
     child.stderr.on('error', ioError).on('data', (chunk: Buffer) => {
       stderr += chunk.length;
       if (stderr > stderrLimit) overflow();
-      else if (describeFailure && !failure) errors.push(chunk);
+      else if (!failure) errors.push(chunk);
     });
     child.once('close', (code) => {
       clearTimeout(escalation);
       signal?.removeEventListener('abort', abort);
       if (failure) reject(failure);
-      else if (code !== 0) reject(new Failure('EXECUTION_ERROR', describeFailure?.(code, Buffer.concat(errors).toString('utf8')) || '工具执行失败'));
+      else if (code !== 0) reject(new Failure('EXECUTION_ERROR', cliFailure(bin, code, Buffer.concat(errors).toString('utf8'))));
       else resolve(Buffer.concat(chunks).toString('utf8'));
     });
     child.stdin.on('error', ioError).end();

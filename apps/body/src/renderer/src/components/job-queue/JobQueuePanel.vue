@@ -99,6 +99,7 @@ async function cleanup(scope: 'one' | 'checked' | 'all') {
 const online = ref(false)
 const loading = ref(false)
 const result = ref<{
+  invocations?: InvocationRecord[]
   report?: string
   evidence?: { path: string; startLine?: number; endLine?: number }[]
   steps?: { stepId: string; playbackUrl?: string; outputs?: Record<string,unknown>; error?: {code?:string; message:string} }[]
@@ -111,7 +112,7 @@ function select(id: string) {
 }
 function subtitle(job: Job) {
   const index = job.steps?.findIndex(s => s.stepId === job.currentStepId) ?? -1
-  const source = job.source === 'test' ? '工具测试' : job.source || job.agentId || '工作区'
+  const source = job.source === 'toolbox' ? '工具箱' : job.source === 'test' ? '工具测试' : job.source || job.agentId || '工作区'
   return source + (index < 0 ? '' : ' · 第 ' + (index+1) + '/' + job.steps!.length + ' 步')
 }
 
@@ -197,7 +198,26 @@ async function act(action: 'cancel'|'continue'|'result'|'clear-fence') {
             : await ipc.sense.cancelAgentDelegationJob(job.jobId)
     if (selected.value !== job.jobId) return
     if (!reply.success) throw Error(reply.msg || '操作未完成')
-    if (action === 'result') result.value = reply.data
+    if (action === 'result') {
+      if (job.kind === 'execution-plan') {
+        const reports = await ipc.toolCenter.request('job-reports', job.jobId).catch(() => null)
+        if (selected.value !== job.jobId) return
+        if (reports?.success) reply.data.invocations = reports.data
+        if (job.source === 'toolbox') {
+          for (const step of reply.data.steps ?? []) {
+            const id = step.outputs?.invocationId
+            if (!id) continue
+            const output = await ipc.toolCenter.request('result', id).catch(() => null)
+            if (selected.value !== job.jobId) return
+            const stored = reply.data.invocations?.find((inv: InvocationRecord) => inv.invocationId === id)?.report
+            step.outputs = output?.success ? output.data : stored?.output
+            if (!output?.success) feedback.value = stored ? '完整结果已过期，以下为执行报告摘要' : '结果和执行报告已过期'
+            step.playbackUrl = output?.data?.playbackUrl
+          }
+        }
+      }
+      result.value = reply.data
+    }
   } catch (e) {
     if (selected.value === job.jobId) feedback.value = e instanceof Error ? e.message : '操作失败'
   } finally {
@@ -536,12 +556,18 @@ async function controlRuntime(toolId: string, op: 'release' | 'drain' | 'resume'
                 </li>
               </ul>
             </details>
+            <div v-for="inv in result.invocations" :key="inv.invocationId">
+              <strong>{{ inv.toolId }} · {{ inv.stepId }} · {{ formatDurationMs(inv.elapsedMs) }}</strong>
+              <p v-if="inv.report?.detail">{{ inv.report.detail }}</p>
+              <button v-if="inv.report?.path" @click="ipc.file.openFolder(inv.report.path)">打开执行报告位置</button>
+              <small v-else>报告未保存或已清理</small>
+            </div>
             <template v-for="step in result.steps" :key="step.stepId">
               <p v-if="step.error">{{ active.kind === 'execution-plan' ? planError(step.error.code ?? 'EXECUTION_ERROR') : step.error.message }}</p>
               <audio v-if="step.playbackUrl" controls :src="step.playbackUrl" @error="feedback='音频已过期或无法播放'" />
               <p v-else-if="step.outputs">{{ Object.values(step.outputs).join(' · ') }}</p>
             </template>
-            <p v-if="!result.report && !result.evidence?.length && !result.steps?.some(s => s.outputs || s.error || s.playbackUrl)">没有可展示的输出。</p>
+            <p v-if="!result.report && !result.invocations?.length && !result.evidence?.length && !result.steps?.some(s => s.outputs || s.error || s.playbackUrl)">没有可展示的输出。</p>
           </section>
         </aside>
       </div>

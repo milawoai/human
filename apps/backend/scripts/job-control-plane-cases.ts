@@ -799,6 +799,11 @@ async function verifyPluginManagement(
       assert.equal(result.data.steps[0].error.code, 'SSRF_BLOCKED');
       assert.match(result.data.steps[0].error.message, /禁止访问本机或内网地址/);
       assert(!JSON.stringify(result).includes('private trace'));
+      const reportsUrl = f.baseUrl + '/runtime/tool-invocations/jobs/' + accepted.data.jobId;
+      assert.equal((await httpJson(reportsUrl)).status, 401);
+      const reports = (await httpJson(reportsUrl, {headers})).body.data;
+      assert.equal(reports.length, 1);
+      assert.equal(reports[0].report.detail, 'private trace');
     } finally {
       delete instance.validate;
       instance.execute = execute;
@@ -986,7 +991,7 @@ async function verifyInvocations(f: Awaited<ReturnType<typeof jobHttpFixture>>, 
   assert(!publicTools.some((item: any) => item.toolId.endsWith('.items.count')));
   const db = jobDatabase(f.source);
   const jobs = () => db.prepare('SELECT count(*) AS n FROM motor_jobs').get();
-  const before = jobs();
+  const before = jobs() as { n: number };
   const offset = runs().length;
   const first = (await post('', request)).data.invocationId;
   await waitUntil(() => runs().length > offset);
@@ -1002,7 +1007,16 @@ async function verifyInvocations(f: Awaited<ReturnType<typeof jobHttpFixture>>, 
   await waitUntil(async () => (await get('/' + next)).data.state === 'succeeded');
   assert.equal((await get('/' + next + '/result')).data.count, 2);
   assert(!runs()[offset + 1].signal.aborted);
-  assert.deepEqual(jobs(), before);
+  assert.deepEqual(jobs(), { n: before.n + 2 });
+  assert.equal(f.app.get(JobsHostService).planStatus(live.jobId).source, 'toolbox');
+  assert.equal(f.app.get(JobsHostService).planStatus(live.jobId).state, 'cancelled');
+  assert(live.jobId && live.stepId === 'run');
+  const nextRow = (await get('/' + next)).data;
+  assert.notEqual(nextRow.jobId, live.jobId);
+  const jobRow = db.prepare('SELECT state,spec_json FROM motor_jobs WHERE job_id=?').get(nextRow.jobId) as any;
+  assert.equal(jobRow.state,'succeeded');
+  assert(!jobRow.spec_json.includes('private_marker'));
+  assert.equal(JSON.parse(fs.readFileSync(nextRow.report.path,'utf8')).output.count, 2);
   assert.equal(pool.inspect('instance:' + id).activeCount, 0);
   assert.equal((await post('/' + next + '/cancel')).success, false);
   const adapter = new ToolAdapterService(executor, registry);
@@ -1101,9 +1115,10 @@ async function verifyInvocations(f: Awaited<ReturnType<typeof jobHttpFixture>>, 
   const beforeWithdraw = runs().length;
   try {
     const waiting = (await post('', request)).data.invocationId;
-    await waitUntil(() => pool.inspect('instance:' + id).interactiveWaitingCount === 1);
+    await waitUntil(() => !!db.prepare('SELECT waiting_json FROM motor_jobs WHERE job_id=(SELECT job_id FROM tool_invocations WHERE invocation_id=?)').pluck().get(waiting));
     assert.equal((await get('/' + waiting)).data.cancellable, true);
-    assert((await post('/' + waiting + '/cancel')).success);
+    const waitingJob = (await get('/' + waiting)).data.jobId;
+    f.app.get(JobsHostService).cancelPlan(waitingJob);
     await waitUntil(async () => (await get('/' + waiting)).data.state === 'cancelled');
     assert.equal(pool.inspect('instance:' + id).interactiveWaitingCount, 0);
     assert.equal(runs().length, beforeWithdraw);
@@ -1210,7 +1225,7 @@ async function verifyInvocations(f: Awaited<ReturnType<typeof jobHttpFixture>>, 
     await waitUntil(async () => (await get('/' + saved)).data.state === 'succeeded');
     assert.equal((await get('/' + saved + '/result')).data.filePath, f.directory + '/demo.mp4');
     const successReport = (await get('/' + saved)).data.report;
-    assert.equal(JSON.parse(fs.readFileSync(successReport.path,'utf8')).sizeBytes, 123);
+    assert.equal(JSON.parse(fs.readFileSync(successReport.path,'utf8')).output.sizeBytes, 123);
     failDownload = true;
     const failedDownload = (await post('', {toolId: downloadId, version: download.version,
       inputs: {...inputs, outputDir: f.directory}})).data.invocationId;
@@ -1221,7 +1236,7 @@ async function verifyInvocations(f: Awaited<ReturnType<typeof jobHttpFixture>>, 
     assert.equal(JSON.parse(json).detail, report.detail);
     assert(!json.includes('private_marker'));
     assert.equal(fs.statSync(report.path).mode & 0o077, 0);
-    assert.equal((await get('/' + call)).data.report, undefined);
+    assert((await get('/' + call)).data.report.path);
     assert.equal((await get('/' + failedDownload + '/result')).success, false);
     const videoTool = adapter.getAllTools(undefined, {sessionId:'chat',runId:'turn'}).find(t=>t.name === toolId)!;
     const modelResult = await videoTool.execute('tool-call', inputs);
@@ -1230,7 +1245,13 @@ async function verifyInvocations(f: Awaited<ReturnType<typeof jobHttpFixture>>, 
     assert.equal(delegated.principal, 'agent');
     assert.notEqual(delegated.invocationId, call);
     assert.equal((await get('/' + delegated.invocationId + '/result')).success, false);
-    assert.deepEqual(jobs(), before);
+    assert.equal((await get('/' + delegated.invocationId)).data.report, undefined);
+    const jobsHost = f.app.get(JobsHostService);
+    const preview = jobsHost.previewHistory({ jobId: (await get('/' + saved)).data.jobId });
+    assert.equal(jobsHost.confirmHistory({ token: preview.token }).deleted, 1);
+    assert(!fs.existsSync(successReport.path));
+    assert(fs.existsSync(report.path));
+    assert.equal((await get('/' + saved + '/result')).success, false);
   } finally {
     await registry.unregister(video.id);
   }
@@ -1258,6 +1279,7 @@ async function verifyInvocations(f: Awaited<ReturnType<typeof jobHttpFixture>>, 
     },
     status: 'ready',
     async execute(_cap, params) {
+      if (params.source === 'bad') return { success:false, error:{code:'EXECUTION_ERROR',message:'codec unavailable ' + params.apiToken} };
       return { success: true, data: { summary: `${params.source}:${params.format}`, loud: Boolean(params.normalize) } };
     },
   });
@@ -1270,6 +1292,11 @@ async function verifyInvocations(f: Awaited<ReturnType<typeof jobHttpFixture>>, 
     assert.equal(l1Item.inputMeta.apiToken.sensitive, true);
     assert.equal(l1Item.inputMeta.apiToken.persist, undefined);
     assert.equal((await post('', { toolId: 'l1-fixture.video.convert', version: '1.0', inputs: { source: 'clip', format: 'aac' } })).code, 'INVALID_INPUT');
+    const bad = (await post('', {toolId: l1Item.toolId,version:l1Item.version,inputs:{source:'bad',apiToken:'private_marker'}})).data;
+    await waitUntil(async () => (await get('/' + bad.invocationId)).data.state === 'failed');
+    const badReport = (await get('/' + bad.invocationId)).data.report;
+    assert.match(badReport.detail,/codec unavailable/);
+    assert(!fs.readFileSync(badReport.path,'utf8').includes('private_marker'));
     const l1Call = (await post('', { toolId: 'l1-fixture.video.convert', version: '1.0', inputs: { source: 'clip' } })).data.invocationId;
     await waitUntil(async () => (await get('/' + l1Call)).data.state === 'succeeded');
     assert.deepEqual((await get('/' + l1Call + '/result')).data, { summary: 'clip:wav', loud: true });
@@ -1305,6 +1332,10 @@ async function verifyInvocations(f: Awaited<ReturnType<typeof jobHttpFixture>>, 
   assert.equal(reopened.get(activeAgent.invocationId).state,'unknown');
   assert.equal(reopened.get(first).state, 'unknown');
   assert.equal(reopened.get(next).state, 'succeeded');
+  const restored = reopened.ownerJobReports(nextRow.jobId)[0];
+  assert('report' in restored && restored.report && 'output' in restored.report);
+  assert.equal(restored.report.path, nextRow.report.path);
+  assert.equal((restored.report.output as Record<string, unknown>).count, 2);
   assert.throws(() => reopened.ownerResult(next), /RESULT_UNAVAILABLE/);
   console.log('Owner direct and Agent tool ledger, scoped output, targeted child cancellation: PASS');
 }

@@ -64,7 +64,7 @@ export interface PlanStatus {
   capabilities: UnitCapabilities;
   currentStepId?: string;
   steps: PlanStepSnapshot[];
-  source?: 'conversation' | 'test';
+  source?: 'conversation' | 'test' | 'toolbox';
   title?: string;
 }
 
@@ -89,7 +89,7 @@ export interface JobSnapshot {
   capabilities?: UnitCapabilities;
   currentStepId?: string;
   steps?: PlanStepSnapshot[];
-  source?: 'conversation' | 'test';
+  source?: 'conversation' | 'test' | 'toolbox';
   title?: string;
 }
 
@@ -118,7 +118,7 @@ export interface JobQueueItem {
   capabilities?: UnitCapabilities;
   currentStepId?: string;
   steps?: PlanStepSnapshot[];
-  source?: 'conversation' | 'test';
+  source?: 'conversation' | 'test' | 'toolbox';
   title: string;
   error?: JobFailure;
   reason?: string;

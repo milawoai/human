@@ -33,7 +33,7 @@ interface QueueRow {
   jobId: string; kind: StoredJobKind; agentId: string | null; state: JobState; seq: number;
   createdAt: number; enqueuedAt: number; startedAt: number | null; finishedAt: number | null;
   cancelRequestedAt: number | null; timeoutRequestedAt: number | null;
-  source: 'conversation' | 'test' | null; currentStepId: string | null;
+  source: 'conversation' | 'test' | 'toolbox' | null; currentStepId: string | null;
   waiting: string | null; capabilities: string | null;
   reason: string | null; error: string | null; progress: string | null;
   executionFenced: number; fenceJson: string | null;

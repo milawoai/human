@@ -312,7 +312,7 @@ async function pollInvocation(invocationId: string) {
   runError.value = inv.report?.detail || planError(inv.errorCode ?? (inv.state === 'cancelled' ? 'CANCELLED' : 'EXECUTION_ERROR'))
 }
 
-async function runDirectly() {
+async function runTool(background = false) {
   const tool = selectedTool.value
   if (!tool || submitting.value || isRunningInvocation.value) return
   const checked = validateDirectToolForm(tool, formValues.value)
@@ -339,6 +339,11 @@ async function runDirectly() {
       runError.value = reply.code ? planError(reply.code) : reply.msg || '工具调用未能启动'
       return
     }
+    if (background) {
+      backgroundJobId.value = String(reply.data.jobId)
+      emit('activity-changed')
+      return
+    }
     const invocationId = String(reply.data.invocationId)
     activeInvocation.value = {
       invocationId,
@@ -349,8 +354,8 @@ async function runDirectly() {
       runId: null,
       ruleId: null,
       toolCallId: null,
-      jobId: null,
-      stepId: null,
+      jobId: String(reply.data.jobId),
+      stepId: 'run',
       state: 'waiting',
       startedAt: Date.now(),
       finishedAt: null,
@@ -380,44 +385,14 @@ async function cancelCurrentRun() {
   emit('activity-changed')
 }
 
-async function runInBackground() {
-  const tool = selectedTool.value
-  if (!tool || !tool.planSupported || submitting.value) return
-  const checked = validateDirectToolForm(tool, formValues.value)
-  if (!checked.ok) {
-    runError.value = checked.message
-    return
-  }
-  persistCurrentPrefs(tool)
+function runInBackground() {
+  const current = activeInvocation.value
+  if (!current || !isRunningInvocation.value) return void runTool(true)
+  if (!current.jobId) return
+  clearPoll()
+  backgroundJobId.value = current.jobId
   activeInvocation.value = null
-  submitting.value = true
-  runError.value = ''
-  backgroundJobId.value = ''
-  try {
-    const stepInputs = Object.fromEntries(
-      Object.entries(checked.inputs).map(([k, v]) => [k, { literal: v }]),
-    )
-    const reply = await ipc.agent.requestPlanJob('submit', {
-      schemaVersion: 1,
-      idempotencyKey: crypto.randomUUID(),
-      steps: [
-        {
-          id: tool.toolId === 'qwen3-mlx.tts.synthesize' ? 'speech' : 'run',
-          toolId: tool.toolId,
-          version: tool.version,
-          inputs: stepInputs,
-        },
-      ],
-    })
-    if (!reply.success || !reply.data?.jobId) {
-      runError.value = reply.code ? planError(reply.code) : reply.msg || '提交后台任务失败'
-      return
-    }
-    backgroundJobId.value = String(reply.data.jobId)
-    emit('activity-changed')
-  } finally {
-    submitting.value = false
-  }
+  emit('activity-changed')
 }
 
 const audioPlaybackUrl = computed(() =>
@@ -562,7 +537,7 @@ function copyAllOutputs() {
         {{ risk.outboundHint }}
       </p>
 
-      <form class="tb-form" @submit.prevent="runDirectly">
+      <form class="tb-form" @submit.prevent="runTool()">
         <div v-if="!partitioned.allFields.length" class="tb-no-inputs">
           该工具无需填写输入参数，点击下方【立即运行】即可执行。
         </div>
@@ -782,10 +757,9 @@ function copyAllOutputs() {
           </button>
 
           <button
-            v-if="selectedTool.planSupported && !isRunningInvocation"
             type="button"
             class="tb-secondary-btn"
-            :disabled="submitting || !validation.ok"
+            :disabled="submitting || (!isRunningInvocation && !validation.ok)"
             @click="runInBackground"
           >
             转入后台运行
@@ -835,7 +809,7 @@ function copyAllOutputs() {
       </div>
 
       <details v-if="activeInvocation?.report" class="tb-report">
-        <summary>查看下载执行报告</summary>
+        <summary>查看工具执行报告</summary>
         <p>调用编号 {{ activeInvocation.invocationId }}</p>
         <p v-if="activeInvocation.errorCode">{{ activeInvocation.errorCode }} · {{ activeInvocation.report.detail }}</p>
         <template v-if="activeInvocation.report.path">

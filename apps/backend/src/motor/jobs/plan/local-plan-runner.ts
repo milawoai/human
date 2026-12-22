@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { MotorResourcePool } from '../../resources/resource-pool.service';
 import { JobSchedulerService, type Candidate, type RunnableUnit } from '../scheduler/job-scheduler.service';
 import { PlanUnitAdapter } from './plan-unit-adapter';
@@ -62,6 +63,31 @@ function inputValue(binding: InputBinding, outputs: Map<string, Result>): PlanVa
 
 export class LocalPlanRunner {
   private stopping = false;
+  // Toolbox inputs stay in the submitting process. Never resolve this binding from a public plan.
+  private readonly toolbox = new Map<string, { tool: PlanTool; finish: (job: PlanInspection) => void }>();
+
+  hasToolboxJob(id: string) { return this.toolbox.has(id); }
+
+  settleToolbox(scope: string, id: string) {
+    const binding = this.toolbox.get(id);
+    if (!binding) return;
+    const job = this.store.inspect(scope, id);
+    if (isManagedState(job.state)) return;
+    this.toolbox.delete(id);
+    binding.finish(job);
+  }
+
+  submitToolbox(scope: string, tool: PlanTool) {
+    if (this.stopping) throw new JobError('JOB_NOT_READY', 'Job host is stopping');
+    const step = { id: 'run', toolId: tool.toolId, version: tool.version, inputs: {} };
+    const { jobId } = this.store.admit(scope, { kind: 'toolbox' },
+      { schemaVersion: 1, idempotencyKey: randomUUID(), steps: [step] },
+      () => [{ ...step, recovery: 'none' }], Date.now());
+    const settled = new Promise<PlanInspection>(finish => this.toolbox.set(jobId, { tool, finish }));
+    this.changed(scope, jobId);
+    this.scheduler.schedule();
+    return { jobId, settled, cancel: () => this.cancel(scope, jobId) };
+  }
   readonly scheduler: JobSchedulerService;
   private readonly adapter: PlanUnitAdapter;
   private readonly changed: (scope: string, jobId: string) => void;
@@ -83,6 +109,10 @@ export class LocalPlanRunner {
   }
 
   unit(item: Candidate): RunnableUnit {
+    const binding = this.toolbox.get(item.jobId);
+    if (binding) return this.adapter.unit(item, { tool: binding.tool, input: {} });
+    if (this.store.inspect(item.scopeKey, item.jobId).source === 'toolbox')
+      throw new JobError('JOB_EXECUTOR_UNAVAILABLE', 'Toolbox inputs expired on host restart');
     return this.adapter.unit(item, this.checkPending(item.scopeKey, item.jobId));
   }
 
