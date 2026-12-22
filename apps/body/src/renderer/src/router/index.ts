@@ -10,6 +10,7 @@ import { createRouter, createWebHashHistory } from 'vue-router'
 
 const routes = [
   { path: '/job-queue', name: 'job-queue', component: () => import('@renderer/components/job-queue/JobQueuePanel.vue') },
+  { path: '/tool-center', name: 'tool-center', component: () => import('@renderer/components/tool-center/ToolsCenterPanel.vue') },
   {
     path: '/agent-panel',
     name: 'agent-panel',

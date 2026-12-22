@@ -187,10 +187,28 @@ export class MotorToolRunnerService implements OnModuleInit, OnModuleDestroy, In
       paused: ledger.processes.paused(id),
       loaded: this.isToolLoaded(id),
       status: tool?.status ?? 'unloaded',
+      resident: tool instanceof ToolRuntime ? tool.resident : false,
+      idleTtlMs: tool?.descriptor.idleTtlMs ?? 300000,
       eventSourceActive: this.eventSources.has(id),
       ownership: instance?.ownership,
       calls: ledger.activeFor(id),
     };
+  }
+
+  activeRuntimes() {
+    return this.registry
+      .listDescriptors()
+      .map((d) => ({ id: d.id, name: d.name, category: d.category, ...this.runtimeStatus(d.id) }))
+      .filter(
+        (r) =>
+          r.loaded ||
+          r.paused ||
+          r.fenced ||
+          r.calls.length > 0 ||
+          r.pending.length > 0 ||
+          r.owned !== null ||
+          ['loading', 'releasing', 'running', 'error'].includes(r.status),
+      );
   }
 
   async loadSingleTool(toolId: string) {
@@ -294,7 +312,7 @@ export class MotorToolRunnerService implements OnModuleInit, OnModuleDestroy, In
 
   // ──────────────────────────────────────────────
   // InternalCommandHandler 实现
-  private async startRuntime(id: string, force = false) {
+  async startRuntime(id: string, force = false) {
     if (this.executor.inspectInstance(id).fenced || this.executor.draining.has(id)) throw Error('TOOL_BUSY');
     const runtime = this.registry.get(id);
     if (runtime instanceof ToolRuntime && runtime.busy()) throw Error('TOOL_BUSY');
@@ -309,7 +327,7 @@ export class MotorToolRunnerService implements OnModuleInit, OnModuleDestroy, In
     return result;
   }
 
-  private async stopRuntime(id: string, mode?: 'drain' | 'cancel', confirm?: boolean): Promise<ToolResult> {
+  async stopRuntime(id: string, mode?: 'drain' | 'cancel', confirm?: boolean): Promise<ToolResult> {
     const tool = this.registry.get(id);
     if (!tool || this.executor.draining.has(id)) throw Error('TOOL_UNAVAILABLE');
     if (this.executor.inspectInstance(id).fenced) throw Error('TOOL_BUSY');

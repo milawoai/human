@@ -196,3 +196,8 @@ export async function requestPlanJob(action: 'tools' | 'submit' | 'status' | 're
   if (!['tools', 'submit', 'status', 'result', 'cancel'].includes(action)) throw Error('通用 Job 操作无效')
   return manager.ports.requestPlanJob(action, value)
 }
+
+export async function requestToolsCenter(action: string, value?: unknown) {
+  if (!manager || quitting || applying) throw Error('暂时无法连接托管后端')
+  return manager.ports.requestToolsCenter(action, value)
+}

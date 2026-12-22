@@ -1,6 +1,7 @@
 import { digest } from '../../policy/tool-policy';
 import { ToolInvocationLedger, type InvocationHandle, type ToolCaller } from '../../invocations/tool-invocation-ledger';
 import { registeredPlanToolsSource, StepFailure, ttsSource } from '../../jobs/plan/plan-tools';
+import { validJobMeta } from './tool-job';
 import { MotorResourcePool } from '../../resources/resource-pool.service';
 import type { ResourceLease } from '../../resources/resource.types';
 /**
@@ -28,6 +29,68 @@ import {
   ContractFieldSchema,
   CapabilityContract,
 } from '@human/contracts';
+
+export interface DirectFieldMeta {
+  label?: string;
+  description?: string;
+  placeholder?: string;
+  required?: boolean;
+  defaultValue?: string | number | boolean;
+  options?: string[];
+  pathKind?: 'file' | 'directory';
+  persist?: boolean;
+  sensitive?: boolean;
+}
+
+const SENSITIVE_FIELD_RE =
+  /token|secret|password|passwd|api[_-]?key|cookie|credential|authorization|private[_-]?key/i;
+
+function parseL1Fields(
+  schema: unknown,
+  pathFields?: readonly string[],
+  meta?: Record<string, DirectFieldMeta>,
+): Record<string, 'string' | 'number' | 'boolean'> | undefined {
+  if (!schema || typeof schema !== 'object' || Array.isArray(schema)) return undefined;
+  const fields: Record<string, 'string' | 'number' | 'boolean'> = Object.create(null);
+  for (const [key, raw] of Object.entries(schema)) {
+    const spec = raw as Record<string, unknown> | null;
+    if (!spec || typeof spec !== 'object' || !['string', 'number', 'boolean'].includes(String(spec.type))) {
+      return undefined;
+    }
+    const type = spec.type as 'string' | 'number' | 'boolean';
+    fields[key] = type;
+    if (meta) {
+      const entry: DirectFieldMeta = { required: spec.required !== false };
+      if (typeof spec.label === 'string') entry.label = spec.label;
+      if (typeof spec.description === 'string') entry.description = spec.description;
+      if (typeof spec.placeholder === 'string') entry.placeholder = spec.placeholder;
+      if (
+        typeof spec.default === type &&
+        (type !== 'number' || Number.isFinite(spec.default as number))
+      ) {
+        entry.defaultValue = spec.default as string | number | boolean;
+      }
+      if (
+        type === 'string' &&
+        Array.isArray(spec.enum) &&
+        spec.enum.length > 0 &&
+        spec.enum.every((item) => typeof item === 'string')
+      ) {
+        entry.options = [...(spec.enum as string[])];
+      }
+      if (spec.pathKind === 'file' || spec.pathKind === 'directory') {
+        entry.pathKind = spec.pathKind;
+      } else if (pathFields?.includes(key)) {
+        entry.pathKind = 'directory';
+      }
+      const isSensitive = spec.sensitive === true || SENSITIVE_FIELD_RE.test(key);
+      if (isSensitive) entry.sensitive = true;
+      if (!isSensitive && spec.persist === true) entry.persist = true;
+      meta[key] = entry;
+    }
+  }
+  return { ...fields };
+}
 
 /** 执行钩子 */
 export interface ToolExecutorHooks {
@@ -166,15 +229,186 @@ export class ToolExecutor {
         return this.executeCore(id, cap, values, { ...context, interactiveWaitTimeoutMs }, handle);
       },
     };
-    return [...ttsSource(this.registry, target), ...registeredPlanToolsSource(this.registry, target)]
-      .filter(t => !!t.providerInstanceId && this.visible(t.providerInstanceId,
-        t.toolId.slice(t.providerInstanceId.length + 1), 'user'));
+    const planSet = new Set(
+      [...ttsSource(this.registry, target), ...registeredPlanToolsSource(this.registry, target)].map(
+        (t) => `${t.toolId}@${t.version}`,
+      ),
+    );
+    const entries: Array<{
+      toolId: string;
+      version: string;
+      providerInstanceId: string;
+      toolGroupName: string;
+      capability: string;
+      category: string;
+      risk: string;
+      name: string;
+      description?: string;
+      inputs: Record<string, 'string' | 'number' | 'boolean'>;
+      inputMeta: Record<string, DirectFieldMeta>;
+      outputs: Record<string, 'string' | 'number' | 'boolean'>;
+      timeoutMs?: number;
+      cancellable: boolean;
+      planSupported: boolean;
+      validate?: (values: Record<string, string | number | boolean>) => void;
+      run: (
+        values: Record<string, string | number | boolean>,
+        invocationId: string,
+        signal: AbortSignal,
+      ) => Promise<Record<string, string | number | boolean>>;
+    }> = [];
+
+    for (const tts of ttsSource(this.registry, target)) {
+      if (!tts.providerInstanceId || !this.visible(tts.providerInstanceId, 'tts.synthesize', 'user')) continue;
+      const desc = this.registry.get(tts.providerInstanceId)?.descriptor;
+      const cap = desc?.capabilities.find((c) => c.name === 'tts.synthesize');
+      entries.push({
+        toolId: tts.toolId,
+        version: tts.version,
+        providerInstanceId: tts.providerInstanceId,
+        toolGroupName: desc?.name ?? tts.name,
+        capability: 'tts.synthesize',
+        category: desc?.category ?? 'tts',
+        risk: cap?.risk ?? 'public-read',
+        name: `${desc?.name ?? tts.name} · 语音合成`,
+        description: cap?.description ?? '将输入文字直接合成为可试听的本地语音音频',
+        inputs: { text: 'string' },
+        inputMeta: {
+          text: {
+            label: '合成文本',
+            description: '支持 1 至 2000 个字符，合成后可直接播放试听',
+            placeholder: '请输入要转换的文字…',
+            required: true,
+          },
+        },
+        outputs: tts.outputs,
+        timeoutMs: tts.timeoutMs,
+        cancellable: tts.capabilities?.cancellableInFlight === true,
+        planSupported: true,
+        validate: (vals) => tts.validate?.(vals),
+        run: (vals, invId, sig) =>
+          tts.run(vals, invId, invId, sig) as Promise<Record<string, string | number | boolean>>,
+      });
+    }
+
+    for (const instance of this.registry.getAllInstances()) {
+      if (!['ready', 'running', 'unloaded', 'loading', 'releasing'].includes(instance.status)) continue;
+      const { id, name, category, capabilities } = instance.descriptor;
+      for (const cap of capabilities) {
+        if (!this.visible(id, cap.name, 'user')) continue;
+        const job = cap.job;
+        const fullId = `${id}.${cap.name}`;
+        if (fullId === 'qwen3-mlx.tts.synthesize' || !job || job.enabled === false || !validJobMeta(job)) {
+          continue;
+        }
+        const inputMeta: Record<string, DirectFieldMeta> = Object.create(null);
+        const inputs = parseL1Fields(
+          cap.parametersSchema === undefined ? {} : cap.parametersSchema,
+          cap.pathFields,
+          inputMeta,
+        );
+        const outputs = parseL1Fields(cap.returnsSchema);
+        if (!inputs || !outputs || !Object.keys(outputs).length) continue;
+        entries.push({
+          toolId: fullId,
+          version: job.version,
+          providerInstanceId: id,
+          toolGroupName: name,
+          capability: cap.name,
+          category: category ?? (cap.name.includes('.') ? cap.name.split('.')[0] : 'general'),
+          risk: cap.risk ?? 'public-read',
+          name: `${name} · ${cap.description || cap.name}`,
+          description: cap.description,
+          inputs,
+          inputMeta: { ...inputMeta },
+          outputs,
+          timeoutMs: job.timeoutMs ?? 60000,
+          cancellable: job.cancellableInFlight === true,
+          planSupported: planSet.has(`${fullId}@${job.version}`),
+          validate(vals) {
+            if (!instance.validate) return;
+            let code: string | undefined;
+            try {
+              code = instance.validate(cap.name, vals);
+            } catch {
+              throw new StepFailure('INVALID_INPUT', '请检查工具参数');
+            }
+            if (code !== undefined) {
+              throw new StepFailure(/^[A-Z0-9_]{1,64}$/.test(code) ? code : 'INVALID_INPUT', '请检查工具参数');
+            }
+          },
+          async run(vals, invId, sig) {
+            const result = await target
+              .executePlan(id, cap.name, vals, {
+                sessionId: invId,
+                toolCallId: invId,
+                signal: sig,
+              })
+              .catch(() => {
+                throw new StepFailure('EXECUTION_ERROR', '工具调用失败');
+              });
+            if (!result.success) {
+              const rawCode = result.error?.code;
+              throw new StepFailure(
+                typeof rawCode === 'string' && /^[A-Z0-9_]{1,64}$/.test(rawCode) ? rawCode : 'EXECUTION_ERROR',
+                '工具调用失败',
+              );
+            }
+            const data = result.data as Record<string, unknown>;
+            return Object.fromEntries(
+              Object.entries(outputs).map(([field, type]) => {
+                const value = data && Object.hasOwn(data, field) ? data[field] : undefined;
+                const valid =
+                  type === 'number'
+                    ? Number.isFinite(value)
+                    : type === 'boolean'
+                      ? typeof value === 'boolean'
+                      : typeof value === 'string';
+                if (!valid) throw new StepFailure('CONTRACT_VIOLATION', '工具返回字段无效');
+                return [field, value as string | number | boolean];
+              }),
+            );
+          },
+        });
+      }
+    }
+    return entries;
   }
 
   directCatalog() {
-    return this.directTools().map(({ toolId, version, name, description, inputs, inputMeta, outputs, capabilities }) =>
-      ({ toolId, version, name, description, inputs, inputMeta, outputs,
-        cancellable: capabilities?.cancellableInFlight === true }));
+    return this.directTools().map(
+      ({
+        toolId,
+        version,
+        providerInstanceId,
+        toolGroupName,
+        capability,
+        category,
+        risk,
+        name,
+        description,
+        inputs,
+        inputMeta,
+        outputs,
+        cancellable,
+        planSupported,
+      }) => ({
+        toolId,
+        version,
+        toolGroupId: providerInstanceId,
+        toolGroupName,
+        capability,
+        category,
+        risk,
+        name,
+        description,
+        inputs,
+        inputMeta,
+        outputs,
+        cancellable,
+        planSupported,
+      }),
+    );
   }
 
   submitDirect(body: Record<string, unknown>) {
@@ -187,16 +421,28 @@ export class ToolExecutor {
     const tool = this.directTools().find(t => t.toolId === toolId && t.version === version);
     if (!tool?.providerInstanceId) throw Error('TOOL_UNAVAILABLE');
     if (!inputs || typeof inputs !== 'object' || Array.isArray(inputs) ||
-        Object.keys(inputs).length !== Object.keys(tool.inputs).length ||
+        Object.keys(inputs).some(k => !Object.hasOwn(tool.inputs, k)) ||
         Buffer.byteLength(JSON.stringify(inputs)) > 65536) throw Error('INVALID_INPUT');
-    const values = inputs as Record<string, string | number>;
+    const rawInputs = inputs as Record<string, unknown>;
+    const values: Record<string, string | number | boolean> = {};
     for (const [key, type] of Object.entries(tool.inputs)) {
-      if (!Object.hasOwn(values, key) || typeof values[key] !== type ||
-          (type === 'number' && !Number.isFinite(values[key]))) throw Error('INVALID_INPUT');
+      const meta = tool.inputMeta[key];
+      const val = Object.hasOwn(rawInputs, key) ? rawInputs[key] : undefined;
+      if (val === undefined || (type === 'string' && val === '' && meta?.required === false)) {
+        if (meta?.defaultValue !== undefined) {
+          values[key] = meta.defaultValue;
+          continue;
+        }
+        if (meta?.required === false) continue;
+        throw Error('INVALID_INPUT');
+      }
+      if (typeof val !== type || (type === 'number' && !Number.isFinite(val))) throw Error('INVALID_INPUT');
+      if (meta?.options && !meta.options.includes(String(val))) throw Error('INVALID_INPUT');
+      values[key] = val as string | number | boolean;
     }
     const id = tool.providerInstanceId;
-    const capability = tool.toolId.slice(id.length + 1);
-    const cancellable = tool.capabilities?.cancellableInFlight === true;
+    const capability = tool.capability;
+    const cancellable = tool.cancellable;
     const { invocationId, completion } = this.invocations.start({
       caller: { principal: 'user' }, toolId: id, capability, cancellable,
       timeoutMs: cancellable ? tool.timeoutMs : undefined,
@@ -204,7 +450,7 @@ export class ToolExecutor {
       try {
         const selected = this.directTools(handle, Math.min(tool.timeoutMs ?? 60000, 30000)).find(t => t.toolId === toolId && t.version === version)!;
         selected.validate?.(values);
-        return { success: true, data: await selected.run(values, handle.id, handle.id, handle.signal) };
+        return { success: true, data: await selected.run(values, handle.id, handle.signal) };
       } catch (error) {
         const code = error instanceof StepFailure ? error.code : 'EXECUTION_ERROR';
         return { success: false, error: { code, message: '工具调用失败' } };

@@ -99,7 +99,8 @@
           "human-43t",
           "human-5au",
           "human-5au.1",
-          "human-5au.2"
+          "human-5au.2",
+          "human-97b"
         ],
         "evidence": [
           "apps/body/src/main/services/jobQueue/index.ts",
@@ -139,7 +140,7 @@
         "expansion": "旧任务与计划步骤统一调度，默认最多在管 50 个、并行 4 个。审批让出运行名额，保留独占资源。后端统一队列查询、取消、围栏解除与计划事件已交付，桌面双入口队列窗（含断线兜底、端口变更重连、解除隔离与折叠参考证据）已通过 2026-12-17 真人回测。"
       },
       "user": {
-        "summary": "在独立窗口查看全部后台任务与共享资源占用，互不冲突的任务自动并行，支持撤回、取消、继续、解除隔离与查看结果。",
+        "summary": "在独立窗口统一查看后台任务、共享资源占用、活动工具直调/Agent 调用、待确认单次审批及驻留运行体状态，支持撤回、取消、继续、释放运行体与解除隔离。",
         "entry": "托盘菜单或 Live2D 右键菜单 → 后台任务",
         "limits": "任务可以排队，不争用同一资源的任务可以并行。可查看等待原因、按权限撤回或取消任务、继续已中断的可恢复任务，并在核实外部调用停止后解除跨重启资源隔离。重启后，未派发的工作会重新检查，执行结果不明的步骤不会自动重跑。历史每页 50 条，按名称、编号、状态和完成日期筛选，应用后保留筛选栏，可确认删除单条、勾选或全部匹配记录。清除聊天任务卡只移除界面引用。桌宠设置 → Job 授权目录与清理可查看容量、设置按时间或数量自动清理，默认关闭。"
       }
@@ -542,13 +543,14 @@
     },
     {
       "id": "tool-plugin-management",
-      "title": "工具插件管理",
+      "title": "工具中心（工具箱与插件管理）",
       "category": "设置与诊断",
-      "implementation": "api_present",
-      "desktopExposure": "backend_only",
-      "priorityHint": "later",
+      "implementation": "wired",
+      "desktopExposure": "daily",
+      "priorityHint": "next",
       "runtimePrerequisites": [
-        "backend"
+        "backend",
+        "queue-owner"
       ],
       "availableNow": true,
       "pilot": false,
@@ -561,6 +563,12 @@
           "human-97b"
         ],
         "evidence": [
+          "apps/body/src/main/services/toolCenter/index.ts",
+          "apps/body/src/renderer/src/components/tool-center/ToolsCenterPanel.vue",
+          "apps/body/src/renderer/src/components/tool-center/ToolboxView.vue",
+          "apps/body/src/renderer/src/components/tool-center/PluginManageView.vue",
+          "apps/body/src/shared/toolCenter.ts",
+          "apps/body/src/shared/toolCenter.test.ts",
           "scripts/tool-plugin.mjs",
           "apps/backend/src/motor/tool-config/tool-management.controller.ts",
           "apps/backend/src/motor/invocations/tool-invocation.controller.ts",
@@ -573,11 +581,18 @@
           "apps/backend/src/motor/motor-tool-runner/core/tool-descriptor.ts"
         ],
         "interfaces": [
+          "ipc:toolCenter-openCenter",
+          "ipc:toolCenter-pickPath",
+          "ipc:toolCenter-pickPluginPackage",
+          "ipc:toolCenter-request",
           "topic:motor.tool.reload",
           "topic:motor.tool.install",
           "http:GET /runtime/tools",
+          "http:GET /runtime/tools/runtimes/active",
           "http:GET /runtime/tools/:id",
           "http:GET /runtime/tools/:id/runtime",
+          "http:POST /runtime/tools/:id/runtime/start",
+          "http:POST /runtime/tools/:id/runtime/stop",
           "http:POST /runtime/tools/:id/runtime/acknowledge",
           "http:GET /runtime/tool-invocations/grants",
           "http:POST /runtime/tool-invocations/grants",
@@ -596,12 +611,12 @@
           "http:POST /runtime/tools/:id/disable",
           "http:POST /runtime/tools/:id/remove"
         ],
-        "expansion": "扩展范围待确认"
+        "expansion": "独立可视化工具中心窗口（工具箱一步直调 + 插件全生命周期管理）与后台任务窗口联动已完成编码与自动化验证（human-97b M1–M4），等待桌面真人验收；本地开发插件目录信任单独由 human-0yv（M5）跟踪。"
       },
       "user": {
-        "summary": "开发者可以预检、登记、体检、启停和移除工具包。已启用工具可在首次调用时加载，空闲后释放运行体，目录仍可查询。桌面宿主可通过认证接口按能力授权、审批、直调和停止。排队中的直调可撤回，执行后仅部分工具支持取消。手动停止后，同一轮对话或自动化触发不能自动重试。",
-        "entry": "在工程根目录运行 node scripts/tool-plugin.mjs preflight <包目录> --tool <工具 ID>。",
-        "limits": "需要工程依赖和已准备好的插件包。首次登记默认禁用，启用前需自行审查代码并准备依赖。命令行更改需重启后端。托管宿主可通过认证接口即时启停和移除，工具忙时拒绝停用或移除。受控写入需选择已有目录或普通文件。开启后台历史自动清理后，已结束的停止记录按保留天数清理。"
+        "summary": "在独立「工具中心」窗口直接使用已启用工具（一步出结果、记住常用偏好、支持转入后台），或可视化完成插件包登记、依赖体检复制安装命令、启用即授权矩阵、单次审批及运行体释放与隔离核实。",
+        "entry": "托盘菜单或 Live2D 右键菜单 → 工具中心（工具箱 / 插件管理）。命令行仍兼容 node scripts/tool-plugin.mjs。",
+        "limits": "需要本次桌面启动托管的后端。首次登记默认禁用，启用前可一键运行依赖体检并确认各主体权限。单次输入与敏感字段不自动记忆。排队中的直调可撤回，执行后仅部分工具支持中断；手动停止后同一轮对话或单次自动化触发不会自动重试。"
       }
     },
     {
@@ -738,34 +753,36 @@
       "priorityHint": "next",
       "runtimePrerequisites": [
         "backend",
-        "plan-job-pilot",
+        "queue-owner",
         "video-info-cli"
       ],
       "availableNow": false,
-      "pilot": true,
+      "pilot": false,
       "verification": "existing_test_evidence",
       "knownIssues": [],
       "maintainer": {
         "tracking": [
-          "human-1tr"
+          "human-1tr",
+          "human-97b"
         ],
         "evidence": [
           "packages/human-tools/yt-dlp-tool/README.md",
           "packages/human-tools/yt-dlp-tool/config/yt-dlp.json",
           "scripts/tool-plugin/yt-dlp.test.cjs",
           "scripts/tool-plugin/s3-smoke.cjs",
-          "apps/body/src/renderer/src/pages/agent-panel/PlanJobPanel.vue",
-          "scripts/fixtures/plan-panel.electron.ts"
+          "apps/body/src/renderer/src/components/tool-center/ToolboxView.vue",
+          "apps/body/src/renderer/src/components/tool-center/PluginManageView.vue"
         ],
         "interfaces": [
-          "http:GET /runtime/plan-jobs/tools",
+          "http:GET /runtime/tool-invocations/tools",
+          "http:POST /runtime/tool-invocations",
           "http:POST /runtime/plan-jobs"
         ],
-        "expansion": "yt-dlp.video.info@1.0 已通过离线替身、桌面标量表单及 2026-12-18 真人 T1–T5 实机回测交付（human-1tr）；后续独立可视化工具中心页面与参数记忆偏好由 human-97b 承接。"
+        "expansion": "yt-dlp.video.info@1.0 已迁入正式「工具中心」（工具箱一键直调或转后台 + 插件管理可视化登记/体检/授权）。"
       },
       "user": {
         "summary": "读取单个公开视频的标题、作者、时长和网页地址，不下载视频文件。",
-        "entry": "安装 yt-dlp 并登记、启用工具后，在 Agent 测试 → 通用 Job 刷新工具，选择视频信息提取，填入链接并提交。",
+        "entry": "托盘或 Live2D 右键 → 工具中心 → 插件管理（体检安装 yt-dlp 并启用授权）→ 工具箱填入链接一步运行。",
         "limits": "只接受公开网络链接，请勿提交私密链接。macOS 虚拟 DNS 下，部分视频站点需可信的本机系统 HTTPS 代理。时长未知时显示为 0。"
       }
     },
@@ -815,9 +832,9 @@
         "expansion": "后端已补齐计划取消与队列查询，桌面队列支持撤回和按能力取消；后端按能力声明加载标量工具。桌面按版本生成表单并展示标量结果。"
       },
       "user": {
-        "summary": "统计字符并生成报告、合成并播放语音，或为已启用的工具填写文本和数字参数并查看结果。",
-        "entry": "托盘或 Live2D 右键 → 后台任务。试点提交仍在 Agent 测试 → 通用 Job。",
-        "limits": "语音合成需要启用 qwen3-mlx。与回复播报使用同一引擎时，任务等待引擎空闲再执行。音频缓存可能失效。"
+        "summary": "按多步 ExecutionPlan 顺序执行任务步骤并引用前序输出，或承载从工具箱转入后台运行的耗时工具任务。",
+        "entry": "日常工具在托盘或 Live2D 右键 → 工具中心 → 转入后台运行；两步计划协议联调位于 Agent 测试 → 通用 Job。",
+        "limits": "需要本次桌面启动托管的后端。耗时工具与共享引擎按资源池自动排队。"
       }
     }
   ],

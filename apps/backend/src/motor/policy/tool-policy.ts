@@ -162,6 +162,23 @@ export class ToolPolicy {
     };
   }
 
+  applyEnableGrants(t: ToolDescriptor, rows: unknown) {
+    if (!Array.isArray(rows) || rows.length !== t.capabilities.length) throw Error('INVALID_INPUT');
+    this.db.transaction(() => {
+      const remaining = new Map(t.capabilities.map(c => [c.name, c]));
+      for (const row of rows) {
+        const cap = remaining.get(row?.capability);
+        if (!cap) throw Error('INVALID_INPUT');
+        remaining.delete(cap.name);
+        for (const actor of ['user', 'agent', 'automation'] as const) {
+          const mode = row[actor];
+          const scoped = actor !== 'user' && mode !== 'deny' && cap.risk === 'controlled-write';
+          this.set(t, cap, actor, mode, scoped ? row.directory : undefined);
+        }
+      }
+    })();
+  }
+
   set(t: ToolDescriptor, c: ToolCapability, a: Actor, mode: Mode, directory?: string) {
     if (
       !validPolicy(c) ||

@@ -10,7 +10,14 @@ let replayStatus: (() => void) | undefined
 
 function observe(send: (online: boolean) => void) {
   const socket = io(getNeuralTarget(), { transports: ['websocket'], forceNew: true })
-  const topics = [TOPIC.MOTOR_JOB_CHANGED, TOPIC.MOTOR_JOB_SETTLED, TOPIC.MOTOR_JOB_QUEUE_CHANGED]
+  const topics = [
+    TOPIC.MOTOR_JOB_CHANGED,
+    TOPIC.MOTOR_JOB_SETTLED,
+    TOPIC.MOTOR_JOB_QUEUE_CHANGED,
+    'motor.tool.started',
+    'motor.tool.completed',
+    'motor.tool.failed',
+  ]
   socket.on('connect', () => socket.emit('register', {
     actor: { actorId: 'body-queue-' + crypto.randomUUID(), runtime: 'electron', system: 'body', module: 'job-queue' }
   }))

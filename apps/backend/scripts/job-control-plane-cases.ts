@@ -710,6 +710,7 @@ async function verifyPluginManagement(
     assert.equal(initial.loaded, false);
     const detail = (await httpJson(directory + '/' + id, { headers })).body.data;
     assert.equal(detail.loaded, false);
+    assert.equal(detail.removable, true);
     assert.equal(detail.dependencies[0].command, 'jq');
     assert(!('config' in detail) && !('lifecycle' in detail));
     assert.deepEqual(Object.keys(initial).sort(), ['enabled', 'id', 'loaded', 'name', 'status']);
@@ -744,11 +745,27 @@ async function verifyPluginManagement(
     } finally {
       motor.loadSingleTool = load;
     }
-    assert((await post('enable')).success);
+    const registration = config.describeRegistration(id);
+    const grants = registration.capabilities.map(c => ({
+      capability: c.name, user: 'allow', agent: 'allow', automation: 'deny',
+    }));
+    const enable = () => httpJson(url + 'enable', {
+      method: 'POST', headers, body: JSON.stringify({ version: registration.version, grants }),
+    });
+    grants[0].automation = 'invalid';
+    assert.equal((await enable()).body.code, 'INVALID_INPUT');
+    assert.equal(active(), false);
+    const afterFailure = (await httpJson(directory + '/' + id, { headers })).body.data;
+    assert.deepEqual(afterFailure.grants, detail.grants);
+    grants[0].automation = 'deny';
+    assert.equal((await enable()).body.success, true);
+    assert.equal(executor.grants().find(g => g.toolId === id)!.grants.automation.mode, 'deny');
     assert.equal(active(), true);
     assert.equal((await entry()).loaded, false);
     assert.equal((await entry()).status, 'unloaded');
     assert.equal((await httpJson(url + 'runtime')).status, 401);
+    assert.equal((await httpJson(url + 'runtime/stop', {method:'POST'})).status, 401);
+    assert.equal((await httpJson(url + 'runtime/start', {method:'POST'})).status, 401);
     assert.equal((await httpJson(url + 'runtime/acknowledge', {method:'POST'})).status, 401);
     assert.equal((await httpJson(url + 'runtime', {headers})).body.data.loaded, false);
     assert.equal((await entry()).enabled, true);
@@ -827,6 +844,10 @@ async function verifyPluginManagement(
       }
     } finally {
       fs.renameSync = rename;
+    }
+    for (const cap of registration.capabilities) {
+      executor.updateGrant({ toolId: id, version: registration.version, capability: cap.name,
+        principal: 'automation', mode: 'allow' });
     }
     await verifyInvocations(f, headers);
     assert((await post('disable')).success);
@@ -1103,6 +1124,54 @@ async function verifyInvocations(f: Awaited<ReturnType<typeof jobHttpFixture>>, 
     assert.deepEqual(jobs(), before);
   } finally {
     await registry.unregister(video.id);
+  }
+
+  // Verify M4 L1 direct catalog controls (boolean, enum, default, persist, sensitive block) and Owner runtime REST.
+  await registry.register({
+    descriptor: {
+      id: 'l1-fixture',
+      name: 'L1 表单测试',
+      type: 'builtin',
+      version: '1.0',
+      config: {},
+      capabilities: [{
+        name: 'video.convert',
+        risk: 'public-read',
+        job: { enabled: true, version: '1.0', cancellableInFlight: true },
+        parametersSchema: {
+          source: { type: 'string', label: '源文件', required: true },
+          format: { type: 'string', enum: ['mp3', 'wav'], default: 'wav', required: false, persist: true },
+          normalize: { type: 'boolean', default: true, required: false, persist: true },
+          apiToken: { type: 'string', required: false, persist: true },
+        } as any,
+        returnsSchema: { summary: { type: 'string' }, loud: { type: 'boolean' } },
+      }],
+    },
+    status: 'ready',
+    async execute(_cap, params) {
+      return { success: true, data: { summary: `${params.source}:${params.format}`, loud: Boolean(params.normalize) } };
+    },
+  });
+  try {
+    const l1Item = (await get('/tools')).data.find((t: any) => t.toolId === 'l1-fixture.video.convert');
+    assert(l1Item);
+    assert.equal(l1Item.category, 'video');
+    assert.equal(l1Item.inputMeta.format.persist, true);
+    assert.deepEqual(l1Item.inputMeta.format.options, ['mp3', 'wav']);
+    assert.equal(l1Item.inputMeta.apiToken.sensitive, true);
+    assert.equal(l1Item.inputMeta.apiToken.persist, undefined);
+    assert.equal((await post('', { toolId: 'l1-fixture.video.convert', version: '1.0', inputs: { source: 'clip', format: 'aac' } })).code, 'INVALID_INPUT');
+    const l1Call = (await post('', { toolId: 'l1-fixture.video.convert', version: '1.0', inputs: { source: 'clip' } })).data.invocationId;
+    await waitUntil(async () => (await get('/' + l1Call)).data.state === 'succeeded');
+    assert.deepEqual((await get('/' + l1Call + '/result')).data, { summary: 'clip:wav', loud: true });
+    const activeRuntimes = (await httpJson(f.baseUrl + '/runtime/tools/runtimes/active', { headers })).body;
+    assert(activeRuntimes.success && activeRuntimes.data.some((r: any) => r.id === id));
+    assert((await httpJson(f.baseUrl + '/runtime/tools/' + id + '/runtime/stop', { method: 'POST', headers, body: '{}' })).body.success);
+    assert.equal((await httpJson(f.baseUrl + '/runtime/tools/' + id + '/runtime', { headers })).body.data.paused, true);
+    assert((await httpJson(f.baseUrl + '/runtime/tools/' + id + '/runtime/start', { method: 'POST', headers, body: '{}' })).body.success);
+    assert.equal((await httpJson(f.baseUrl + '/runtime/tools/' + id + '/runtime', { headers })).body.data.paused, false);
+  } finally {
+    await registry.unregister('l1-fixture');
   }
 
   const rows = db.prepare('SELECT * FROM tool_invocations').all();

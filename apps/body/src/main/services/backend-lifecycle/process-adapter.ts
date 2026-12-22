@@ -146,6 +146,163 @@ export class ProcessBackendPorts implements BackendPorts {
     return body
   }
 
+  async requestToolsCenter(action: string, value?: unknown) {
+    const record = this.records.get('node')
+    if (!record || !isRunning(record)) throw Error('工具中心需要本次桌面启动托管的后端')
+    const identity = await this.probeClient.identity('node', AbortSignal.timeout(1500))
+    if (identity.instanceId !== record.instanceId) throw Error('后端实例已更换，请刷新重试')
+    const baseUrl = this.probeClient.url('node')
+    const headers = { 'x-human-owner-token': record.token, 'Content-Type': 'application/json' }
+    const call = async (method: 'GET' | 'POST', path: string, payload?: unknown, timeoutMs = 8000) => {
+      const response = await fetch(`${baseUrl}${path}`, {
+        method,
+        headers,
+        body: method === 'POST' ? JSON.stringify(payload ?? {}) : undefined,
+        redirect: 'error',
+        signal: AbortSignal.timeout(timeoutMs),
+      })
+      if (!response.ok) throw Error(`无法访问工具中心接口（HTTP ${response.status}）`)
+      return response.json()
+    }
+    const assertUuid = (id: unknown, label = '调用编号') => {
+      if (typeof id !== 'string' || !/^[a-f0-9-]{36}$/i.test(id)) throw Error(`${label}无效`)
+      return id
+    }
+    const assertToolId = (id: unknown) => {
+      if (typeof id !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(id)) throw Error('工具 ID 格式无效')
+      return id
+    }
+    const attachAudioUrl = (data: unknown) => {
+      if (
+        data &&
+        typeof data === 'object' &&
+        (data as Record<string, unknown>).artifactKind === 'audio' &&
+        typeof (data as Record<string, unknown>).path === 'string' &&
+        /^\/tts-cache\/[a-z0-9_-]+\/speech-[a-zA-Z0-9-]+\.wav$/.test(
+          String((data as Record<string, unknown>).path),
+        )
+      ) {
+        ;(data as Record<string, unknown>).playbackUrl = new URL(
+          String((data as Record<string, unknown>).path),
+          baseUrl,
+        ).href
+      }
+    }
+
+    switch (action) {
+      case 'catalog':
+        return call('GET', '/runtime/tool-invocations/tools')
+      case 'submit':
+        return call('POST', '/runtime/tool-invocations', value, 10000)
+      case 'invocations':
+        return call('GET', '/runtime/tool-invocations')
+      case 'invocation':
+        return call('GET', `/runtime/tool-invocations/${assertUuid(value)}`)
+      case 'result': {
+        const body = await call('GET', `/runtime/tool-invocations/${assertUuid(value)}/result`)
+        if (body?.success) attachAudioUrl(body.data)
+        return body
+      }
+      case 'cancel':
+        return call('POST', `/runtime/tool-invocations/${assertUuid(value)}/cancel`, {})
+      case 'resume':
+        return call('POST', `/runtime/tool-invocations/${assertUuid(value)}/resume`, {})
+      case 'grants':
+        return call('GET', '/runtime/tool-invocations/grants')
+      case 'set-grant':
+        return call('POST', '/runtime/tool-invocations/grants', value)
+      case 'approvals':
+        return call('GET', '/runtime/tool-invocations/approvals')
+      case 'decide-approval': {
+        const req = (value && typeof value === 'object' ? value : {}) as { id?: unknown; allow?: unknown }
+        return call('POST', `/runtime/tool-invocations/approvals/${assertUuid(req.id, '审批编号')}`, {
+          allow: req.allow === true,
+        })
+      }
+      case 'plugins':
+        return call('GET', '/runtime/tools')
+      case 'active-runtimes':
+        return call('GET', '/runtime/tools/runtimes/active')
+      case 'plugin-detail':
+        return call('GET', `/runtime/tools/${assertToolId(value)}`)
+      case 'register-plugin': {
+        const req = (value && typeof value === 'object' ? value : {}) as {
+          toolId?: unknown
+          packageName?: unknown
+          origin?: unknown
+        }
+        return call(
+          'POST',
+          `/runtime/tools/${assertToolId(req.toolId)}/register`,
+          { packageName: req.packageName, origin: req.origin },
+          15000,
+        )
+      }
+      case 'doctor':
+        return call('POST', `/runtime/tools/${assertToolId(value)}/doctor`, {}, 15000)
+      case 'enable': {
+        const req = value as { toolId: string; version: string; grants: unknown[] }
+        if (!req?.version || !Array.isArray(req.grants)) throw Error('请先确认能力授权')
+        return call('POST', `/runtime/tools/${assertToolId(req.toolId)}/enable`,
+          { version: req.version, grants: req.grants }, 15000)
+      }
+      case 'disable':
+        return call('POST', `/runtime/tools/${assertToolId(value)}/disable`, {}, 15000)
+      case 'remove':
+        return call('POST', `/runtime/tools/${assertToolId(value)}/remove`, {}, 15000)
+      case 'runtime':
+        return call('GET', `/runtime/tools/${assertToolId(value)}/runtime`)
+      case 'runtime-start': {
+        const req = (value && typeof value === 'object' ? value : {}) as { toolId?: unknown; force?: unknown }
+        return call(
+          'POST',
+          `/runtime/tools/${assertToolId(req.toolId)}/runtime/start`,
+          { force: req.force === true },
+          20000,
+        )
+      }
+      case 'runtime-stop': {
+        const req = (value && typeof value === 'object' ? value : {}) as {
+          toolId?: unknown
+          mode?: unknown
+          confirm?: unknown
+        }
+        const payload: Record<string, unknown> = {}
+        if (req.mode === 'drain' || req.mode === 'cancel') payload.mode = req.mode
+        if (req.confirm === true) payload.confirm = true
+        return call(
+          'POST',
+          `/runtime/tools/${assertToolId(req.toolId)}/runtime/stop`,
+          payload,
+          35000,
+        )
+      }
+      case 'runtime-acknowledge': {
+        const req = (value && typeof value === 'object' ? value : {}) as { toolId?: unknown; confirm?: unknown }
+        return call('POST', `/runtime/tools/${assertToolId(req.toolId)}/runtime/acknowledge`, {
+          confirm: req.confirm === true,
+        })
+      }
+      case 'activity-snapshot': {
+        const [invRes, appRes, runRes] = await Promise.all([
+          call('GET', '/runtime/tool-invocations'),
+          call('GET', '/runtime/tool-invocations/approvals'),
+          call('GET', '/runtime/tools/runtimes/active'),
+        ])
+        return {
+          success: true,
+          data: {
+            invocations: invRes?.success && Array.isArray(invRes.data) ? invRes.data : [],
+            approvals: appRes?.success && Array.isArray(appRes.data) ? appRes.data : [],
+            runtimes: runRes?.success && Array.isArray(runRes.data) ? runRes.data : [],
+          },
+        }
+      }
+      default:
+        throw Error('工具中心操作无效')
+    }
+  }
+
   async stop(name: BackendName, child: { instanceId: string }, reason: 'restart' | 'shutdown' = 'shutdown') {
     const record = this.records.get(name)
     if (!record || record.instanceId !== child.instanceId) throw Error('Owned instance mismatch')

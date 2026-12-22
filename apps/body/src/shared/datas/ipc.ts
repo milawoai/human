@@ -25,6 +25,12 @@ export const defineHandlers = {
     cleanHistory: { servicesName: 'backend-lifecycle', desc: '预览并确认清理已结束任务' },
     clearFence: { servicesName: 'backend-lifecycle', desc: '核实后解除任务资源隔离' }
   },
+  toolCenter: {
+    openCenter: { desc: '打开工具中心' },
+    pickPath: { desc: '选择已存在的目录或普通文件' },
+    pickPluginPackage: { desc: '选择插件包目录并识别元数据' },
+    request: { servicesName: 'backend-lifecycle', funcName: 'requestToolsCenter', desc: '访问托管后端工具箱与插件管理接口' }
+  },
   jobWorkspaces: {
     getSettings: { servicesName: 'job-workspaces', desc: '读取 Job 授权目录与默认目录' },
     addDirectory: { servicesName: 'job-workspaces', desc: '选择并授权 Job 目录' },

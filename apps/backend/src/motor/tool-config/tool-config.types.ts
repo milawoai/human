@@ -46,6 +46,12 @@ export interface ToolParameterSchema {
   maxLength?: number;
   minimum?: number;
   maximum?: number;
+  /** L1 表单记忆偏好：true 为记住常用偏好（敏感字段强制忽略），默认 false 为单次输入 */
+  persist?: boolean;
+  /** 标记敏感输入（密码/令牌等），工具箱绝不持久化记忆 */
+  sensitive?: boolean;
+  /** L1 路径选择器类型 */
+  pathKind?: 'file' | 'directory';
 }
 
 /** 工具能力配置 */

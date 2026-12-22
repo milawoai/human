@@ -1,4 +1,5 @@
 import { openQueue } from './services/jobQueue'
+import { openCenter } from './services/toolCenter'
 import { app, Menu, nativeImage, Tray } from 'electron'
 import trayIconPath from '../../resources/tray-capterTemplate@2x.png?asset'
 import { savePetSettings } from './services/config'
@@ -43,6 +44,10 @@ export const refreshTrayMenu = async () => {
       {
         label: '打开 Live2D',
         click: openPetWindow
+      },
+      {
+        label: '工具中心',
+        click: () => { void openCenter().catch(error => console.error('[Tools]', error)) }
       },
       {
         label: '后台任务',

@@ -408,10 +408,14 @@ export class ToolConfigService {
     return { item, config, file };
   }
   // Project only management fields; never expose provider configuration, paths or credentials.
-  describeRegistration(id: string) {
+  describeRegistration(id: string, runner?: MotorToolRunnerService) {
     const { item, config } = this.detail(this.loadIndexStrict(), id);
+    const descriptor = this.describe(config);
     return {
       id, name: item.name, enabled: item.enabled,
+      grants: !item.enabled && runner ? descriptor.capabilities.map(cap =>
+        runner.getExecutor().invocations.policy.describe(descriptor, cap)) : undefined,
+      removable: !this.isCoreProtected(id, config),
       version: config.version, origin: config.origin, category: config.category,
       description: config.description,
       dependencies: config.dependencies?.map(({ id, command, minVersion, required = true }) =>
@@ -452,11 +456,15 @@ export class ToolConfigService {
     });
   }
 
-  private assertRemovable(id: string, config?: ToolConfig) {
-    if (
+  isCoreProtected(id: string, config?: ToolConfig) {
+    return (
       ['pi-coding-tools', 'system-session-tools', 'example-hello'].includes(id) ||
       config?.origin === 'core'
-    )
+    );
+  }
+
+  private assertRemovable(id: string, config?: ToolConfig) {
+    if (this.isCoreProtected(id, config))
       throw Error('CORE_TOOL_PROTECTED');
   }
 
@@ -484,7 +492,7 @@ export class ToolConfigService {
     });
   }
 
-  async manageTool(id: string, action: 'enable' | 'disable' | 'remove', runner: MotorToolRunnerService) {
+  async manageTool(id: string, action: 'enable' | 'disable' | 'remove', runner: MotorToolRunnerService, authorization?: {version?: unknown; grants?: unknown}) {
     // Never hold the cross-process lock while waiting on a dependency process.
     const before = this.detail(this.loadIndexStrict(), id);
     const snapshot = JSON.stringify(before);
@@ -505,6 +513,11 @@ export class ToolConfigService {
       const { item, config, file } = current;
       const registered = runner.isToolRegistered(id);
       if (action === 'enable') {
+        if (authorization) {
+          if (item.enabled || registered || authorization.version !== config.version)
+            throw Error('TOOL_CONFIG_CHANGED');
+          runner.getExecutor().invocations.policy.applyEnableGrants(this.describe(config), authorization.grants);
+        }
         if (!item.enabled) {
           item.enabled = true;
           this.commit(index);

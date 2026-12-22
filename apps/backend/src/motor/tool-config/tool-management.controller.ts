@@ -24,10 +24,15 @@ export class ToolManagementController {
     });
   }
 
+  @Get('runtimes/active')
+  activeRuntimes(@Req() req: Request) {
+    return this.ownerOperation(req, () => this.runner.activeRuntimes());
+  }
+
   @Get(':id')
   detail(@Req() req: Request, @Param('id') id: string) {
     return this.ownerOperation(req, () => {
-      const detail = this.config.describeRegistration(id);
+      const detail = this.config.describeRegistration(id, this.runner);
       const instance = this.runner.getRegistry().get(id);
       return { ...detail, loaded: this.runner.getRegistry().loaded(id), status: instance?.status ?? 'unloaded' };
     });
@@ -36,6 +41,37 @@ export class ToolManagementController {
   @Get(':id/runtime')
   runtimeStatus(@Req() req: Request, @Param('id') id: string) {
     return this.ownerOperation(req, () => this.runner.runtimeStatus(id));
+  }
+
+  @Post(':id/runtime/start')
+  @HttpCode(200)
+  runtimeStart(@Req() req: Request, @Param('id') id: string) {
+    return this.ownerOperation(req, async () => {
+      const result = await this.runner.startRuntime(id, req.body?.force === true);
+      if (!result.success) throw Error(result.error?.code ?? 'TOOL_UPDATE_FAILED');
+      return result.data;
+    });
+  }
+
+  @Post(':id/runtime/stop')
+  @HttpCode(200)
+  async runtimeStop(@Req() req: Request, @Param('id') id: string) {
+    if (!isOwnerHttpRequest(req, this.runtime) || req.headers.origin !== undefined)
+      throw new UnauthorizedException();
+    const mode = req.body?.mode;
+    if (mode !== undefined && mode !== 'drain' && mode !== 'cancel')
+      return { success: false, code: 'INVALID_PACKAGE_REQUEST', msg: '停止方式无效' };
+    return this.ownerOperation(req, async () => {
+      const result = await this.runner.stopRuntime(id, mode, req.body?.confirm === true);
+      if (!result.success) {
+        const err = Object.assign(Error(result.error?.code ?? 'TOOL_UPDATE_FAILED'), {
+          payload: result.data,
+          customMsg: result.error?.message,
+        });
+        throw err;
+      }
+      return result.data;
+    });
   }
 
   @Post(':id/runtime/acknowledge')
@@ -70,7 +106,9 @@ export class ToolManagementController {
   @Post(':id/enable')
   @HttpCode(200)
   enable(@Req() req: Request, @Param('id') id: string) {
-    return this.manage(req, id, 'enable');
+    const body = req.body;
+    return this.ownerOperation(req, () => this.config.manageTool(id, 'enable', this.runner,
+      body && Object.keys(body).length ? body : undefined));
   }
 
   @Post(':id/disable')
@@ -97,6 +135,7 @@ export class ToolManagementController {
     } catch (error) {
       const reason = error instanceof Error ? error.message.split(':')[0] : '';
       const code = [
+        'INVALID_INPUT',
         'INVALID_PACKAGE_REQUEST',
         'TOOL_ALREADY_REGISTERED',
         'PACKAGE_NOT_FOUND',
@@ -112,18 +151,24 @@ export class ToolManagementController {
         'TOOL_INDEX_LOCKED',
         'TOOL_UNAVAILABLE',
         'TOOL_RESTORE_FAILED',
+        'ATTACHED_ONLY',
       ].includes(reason)
         ? reason
         : 'TOOL_UPDATE_FAILED';
+      const extra = (error as { payload?: unknown; customMsg?: string } | undefined);
       return {
         success: false,
         code,
-        msg: code === 'TOOL_INDEX_CORRUPTED' ? '工具索引损坏，请先检查配置'
+        ...(extra?.payload !== undefined ? { data: extra.payload } : {}),
+        msg: extra?.customMsg ? extra.customMsg
+          : code === 'TOOL_INDEX_CORRUPTED' ? '工具索引损坏，请先检查配置'
           : code === 'TOOL_ALREADY_REGISTERED' ? '工具已登记'
           : code === 'INVALID_PACKAGE_REQUEST' ? '请指定工具包名称和来源'
           : code === 'PACKAGE_NOT_FOUND' ? '未找到工具包'
           : code === 'DEPENDENCY_CHECK_FAILED' ? '依赖体检未通过，请运行 doctor 查看原因'
           : code === 'DEPENDENCY_MISSING' ? '缺少运行依赖，请运行 doctor 查看安装提示'
+          : code === 'CORE_TOOL_PROTECTED' ? '核心内置工具受保护，不可移除'
+          : code === 'ATTACHED_ONLY' ? '外部附着服务不支持强制重启，仅可断开连接'
           : code === 'TOOL_BUSY' ? '工具仍被占用，请稍后重试' : '工具状态更新失败',
       };
     }

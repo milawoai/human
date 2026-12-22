@@ -34,6 +34,7 @@ declare module 'vue' {
     ModelSecretRow: typeof import('./src/components/model-config/ModelSecretRow.vue')['default']
     ObjectInput: typeof import('./src/components/form/ObjectInput.vue')['default']
     Password: typeof import('primevue/password')['default']
+    PluginManageView: typeof import('./src/components/tool-center/PluginManageView.vue')['default']
     ProfilesSourceEditor: typeof import('./src/components/model-config/ProfilesSourceEditor.vue')['default']
     RadioButton: typeof import('primevue/radiobutton')['default']
     RouterLink: typeof import('vue-router')['RouterLink']
@@ -46,5 +47,7 @@ declare module 'vue' {
     Textarea: typeof import('primevue/textarea')['default']
     ThemeSettings: typeof import('./src/components/ThemeSettings.vue')['default']
     ToggleSwitch: typeof import('primevue/toggleswitch')['default']
+    ToolboxView: typeof import('./src/components/tool-center/ToolboxView.vue')['default']
+    ToolsCenterPanel: typeof import('./src/components/tool-center/ToolsCenterPanel.vue')['default']
   }
 }

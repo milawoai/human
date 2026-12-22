@@ -49,6 +49,7 @@ export class ToolAdapterService {
     capability?: string,
     hooks?: ToolHooks,
   ): AgentTool | undefined {
+    if (tool.status === 'stopped') return undefined;
     const targetCapability = capability
       ? tool.descriptor.capabilities.find((c) => c.name === capability)
       : tool.descriptor.capabilities[0];

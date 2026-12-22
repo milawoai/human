@@ -4,9 +4,35 @@ import type { IpcProxy } from '@renderer/plugin/ipc'
 import { groups, group, label, title, resourceStatus, waitReason, historyFilter, mergeQueuePage } from '@shared/jobQueue'
 import { planError } from '@shared/planError'
 import type { Snapshot, Job } from '@shared/jobQueue'
+import {
+  describeRuntimeState,
+  formatDurationMs,
+  invocationStateLabel,
+  principalLabel,
+  type InvocationRecord,
+  type ToolActivitySnapshot,
+} from '@shared/toolCenter'
 
 const ipc = inject<IpcProxy>('ipc')!
 const data = ref<Snapshot>()
+const toolActivity = ref<ToolActivitySnapshot>({ invocations: [], approvals: [], runtimes: [] })
+const liveDirectCalls = computed(() =>
+  toolActivity.value.invocations.filter(
+    item => !item.jobId && ['waiting', 'running', 'cancelling', 'timing_out'].includes(item.state),
+  ),
+)
+const recentDirectCalls = computed(() =>
+  toolActivity.value.invocations
+    .filter(item => !item.jobId && !['waiting', 'running', 'cancelling', 'timing_out'].includes(item.state))
+    .slice(0, 12),
+)
+const hasToolActivity = computed(
+  () =>
+    toolActivity.value.approvals.length > 0 ||
+    liveDirectCalls.value.length > 0 ||
+    toolActivity.value.runtimes.length > 0 ||
+    recentDirectCalls.value.length > 0,
+)
 const selected = ref('')
 const active = computed(() => data.value?.jobs.find(j => j.jobId === selected.value))
 const sections = computed(() => groups.map((name, i) => ({
@@ -98,10 +124,16 @@ async function refresh(more = false, reset = false) {
   if (loading.value) { pending = true; return }
   loading.value = true
   try {
-    const reply = await ipc.jobQueue.snapshot({
-      filter: { ...filter.value }, offset: more ? loaded.value : 0, version: data.value?.history?.version
-    })
+    const [reply, activityReply] = await Promise.all([
+      ipc.jobQueue.snapshot({
+        filter: { ...filter.value }, offset: more ? loaded.value : 0, version: data.value?.history?.version
+      }),
+      ipc.toolCenter.request('activity-snapshot').catch(() => ({ success: false as const, data: undefined }))
+    ])
     if (!reply.success) throw Error(reply.msg || '无法查询任务')
+    if (activityReply?.success && activityReply.data) {
+      toolActivity.value = activityReply.data as ToolActivitySnapshot
+    }
     const snapshot: Snapshot = reply.data
     const changed = data.value?.history?.version !== snapshot.history?.version
     data.value = mergeQueuePage(reset ? undefined : data.value, snapshot)
@@ -130,7 +162,7 @@ onMounted(() => {
   stopRefresh = window.electron.ipcRenderer.on('queue:refresh', notify)
   window.electron.ipcRenderer.send('queue:ready')
   window.addEventListener('focus', schedule)
-  fallback = setInterval(() => { if (!online.value || error.value) schedule() }, 6000)
+  fallback = setInterval(() => { if (!document.hidden) schedule() }, 6000)
   void refresh()
 })
 onUnmounted(() => {
@@ -173,12 +205,97 @@ async function act(action: 'cancel'|'continue'|'result'|'clear-fence') {
     schedule()
   }
 }
+
+async function cancelInvocation(inv: InvocationRecord) {
+  if (busy.value || !inv.cancellable) return
+  const verb = inv.state === 'waiting' ? '撤回排队中的' : '停止正在执行的'
+  if (!window.confirm(`确认${verb}工具调用「${inv.toolId}.${inv.capability}」？已完成的操作不会自动回滚。`)) return
+  busy.value = true
+  notice.value = ''
+  try {
+    const reply = await ipc.toolCenter.request('cancel', inv.invocationId)
+    if (!reply.success) throw Error(reply.msg || '停止调用未完成')
+    notice.value = inv.principal === 'user' ? '已请求停止该工具调用。' : '已停止调用并写入本轮停止压制，防止自动重试。'
+  } catch (e) {
+    notice.value = e instanceof Error ? e.message : '停止调用失败'
+  } finally {
+    busy.value = false
+    schedule()
+  }
+}
+
+async function resumeSuppression(inv: InvocationRecord) {
+  if (busy.value) return
+  busy.value = true
+  notice.value = ''
+  try {
+    const reply = await ipc.toolCenter.request('resume', inv.invocationId)
+    if (!reply.success) throw Error(reply.msg || '解除停止压制失败')
+    notice.value = '已解除该轮停止压制（不会自动重放此前操作）。'
+  } catch (e) {
+    notice.value = e instanceof Error ? e.message : '解除停止压制失败'
+  } finally {
+    busy.value = false
+    schedule()
+  }
+}
+
+async function decideToolApproval(id: string, allow: boolean) {
+  if (busy.value) return
+  busy.value = true
+  notice.value = ''
+  try {
+    const reply = await ipc.toolCenter.request('decide-approval', { id, allow })
+    if (!reply.success) throw Error(reply.msg || '审批已过期或不可用')
+    notice.value = allow ? '已允许本次工具调用' : '已拒绝本次工具调用'
+  } catch (e) {
+    notice.value = e instanceof Error ? e.message : '处理审批失败'
+  } finally {
+    busy.value = false
+    schedule()
+  }
+}
+
+async function controlRuntime(toolId: string, op: 'release' | 'drain' | 'resume' | 'acknowledge', attached = false) {
+  if (busy.value) return
+  if (op === 'acknowledge') {
+    if (!window.confirm(`请先核实「${toolId}」关联的外部进程与写入副作用已完全结束，再解除运行体隔离。确认继续？`)) return
+  }
+  busy.value = true
+  notice.value = ''
+  try {
+    const reply =
+      op === 'resume'
+        ? await ipc.toolCenter.request('runtime-start', { toolId, force: false })
+        : op === 'acknowledge'
+          ? await ipc.toolCenter.request('runtime-acknowledge', { toolId, confirm: true })
+          : await ipc.toolCenter.request('runtime-stop', {
+              toolId,
+              ...(op === 'drain' ? { mode: 'drain' } : {}),
+            })
+    if (!reply.success) throw Error(reply.msg || '运行体操作未完成')
+    notice.value =
+      op === 'resume'
+        ? `已恢复「${toolId}」运行体`
+        : op === 'acknowledge'
+          ? `已解除「${toolId}」运行体隔离`
+          : attached
+            ? `已断开「${toolId}」外部连接`
+            : `已停止并释放「${toolId}」运行体`
+  } catch (e) {
+    notice.value = e instanceof Error ? e.message : '运行体操作失败'
+  } finally {
+    busy.value = false
+    schedule()
+  }
+}
 </script>
 <template>
   <main class="queue">
     <header>
       <h1>后台任务</h1>
       <small role="status">{{ error ? '连接异常' : online ? '实时更新' : '定时刷新' }}</small>
+      <button type="button" @click="ipc.toolCenter.openCenter()">工具中心</button>
       <button :aria-expanded="filtersOpen" @click="filtersOpen = !filtersOpen">{{ filtered ? '已筛选' : '筛选历史' }}</button>
       <button :disabled="loading" @click="refresh()">刷新</button>
     </header>
@@ -214,6 +331,145 @@ async function act(action: 'cancel'|'continue'|'result'|'clear-fence') {
           </p>
         </details>
       </section>
+
+      <section v-if="hasToolActivity" class="tool-activity" aria-label="工具直调与驻留运行体">
+        <div class="tool-act-head">
+          <strong>
+            工具活动与驻留运行体
+            · 活动调用 {{ liveDirectCalls.length }}
+            · 运行体 {{ toolActivity.runtimes.length }}
+          </strong>
+          <button type="button" @click="ipc.toolCenter.openCenter({ tab: 'manage' })">在插件管理中查看</button>
+        </div>
+
+        <div v-if="toolActivity.approvals.length" class="tool-subblock warn">
+          <strong>待确认单次工具审批（{{ toolActivity.approvals.length }}）</strong>
+          <div v-for="app in toolActivity.approvals" :key="app.id" class="tool-act-row">
+            <span>
+              <strong>{{ principalLabel(app.caller.principal) }}</strong>
+              申请调用 {{ app.toolId }}.{{ app.capability }}
+              <small v-if="app.directory">受控目录：{{ app.directory }}</small>
+            </span>
+            <div class="tool-act-btns">
+              <button type="button" :disabled="busy" @click="decideToolApproval(app.id, true)">允许本次</button>
+              <button type="button" class="delete" :disabled="busy" @click="decideToolApproval(app.id, false)">拒绝</button>
+            </div>
+          </div>
+        </div>
+
+        <div v-if="liveDirectCalls.length" class="tool-subblock">
+          <strong>正在执行或排队的工具调用（{{ liveDirectCalls.length }}）</strong>
+          <div v-for="inv in liveDirectCalls" :key="inv.invocationId" class="tool-act-row">
+            <span>
+              <strong>{{ inv.toolId }}.{{ inv.capability }}</strong>
+              <small>
+                {{ principalLabel(inv.principal) }}
+                · {{ invocationStateLabel(inv.state) }}
+                · {{ formatDurationMs(inv.elapsedMs) }}
+                <template v-if="inv.completed != null && inv.total != null">
+                  · 进度 {{ inv.completed }} / {{ inv.total }}
+                </template>
+              </small>
+            </span>
+            <button
+              v-if="inv.cancellable"
+              type="button"
+              class="delete"
+              :disabled="busy"
+              @click="cancelInvocation(inv)"
+            >
+              {{ inv.state === 'waiting' ? '撤回排队' : '停止调用' }}
+            </button>
+            <small v-else>执行中不可中断</small>
+          </div>
+        </div>
+
+        <div v-if="toolActivity.runtimes.length" class="tool-subblock">
+          <strong>驻留 / 暂停 / 隔离运行体（{{ toolActivity.runtimes.length }}）</strong>
+          <div v-for="rt in toolActivity.runtimes" :key="rt.id" class="tool-act-row">
+            <span>
+              <strong>{{ rt.name || rt.id }}</strong>
+              <small>
+                {{
+                  describeRuntimeState({
+                    enabled: true,
+                    loaded: rt.loaded,
+                    status: rt.status,
+                    fenced: rt.fenced,
+                    paused: rt.paused,
+                    ownership: rt.ownership,
+                    resident: rt.resident,
+                    activeCallCount: rt.calls.length,
+                  }).actualLabel
+                }}
+                <template v-if="rt.owned"> · PID {{ rt.owned.pid }}</template>
+                <template v-else-if="rt.ownership === 'attached'"> · 外部服务连接</template>
+              </small>
+            </span>
+            <div class="tool-act-btns">
+              <button
+                v-if="rt.fenced && rt.id"
+                type="button"
+                class="delete"
+                :disabled="busy"
+                @click="controlRuntime(rt.id, 'acknowledge')"
+              >
+                核实解除隔离
+              </button>
+              <button
+                v-else-if="(rt.paused || rt.status === 'stopped') && rt.id"
+                type="button"
+                :disabled="busy"
+                @click="controlRuntime(rt.id, 'resume')"
+              >
+                恢复运行体
+              </button>
+              <button
+                v-else-if="rt.loaded && rt.calls.length > 0 && rt.id"
+                type="button"
+                :disabled="busy"
+                @click="controlRuntime(rt.id, 'drain', rt.ownership === 'attached')"
+              >
+                排空后停止
+              </button>
+              <button
+                v-else-if="rt.loaded && rt.id"
+                type="button"
+                :disabled="busy"
+                @click="controlRuntime(rt.id, 'release', rt.ownership === 'attached')"
+              >
+                {{ rt.ownership === 'attached' ? '断开连接' : '释放运行体' }}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <details v-if="recentDirectCalls.length" class="tool-recent">
+          <summary>近期直接与 Agent 工具调用记录 · {{ recentDirectCalls.length }}</summary>
+          <div v-for="inv in recentDirectCalls" :key="inv.invocationId" class="tool-act-row">
+            <span>
+              <strong>{{ inv.toolId }}.{{ inv.capability }}</strong>
+              <small>
+                {{ principalLabel(inv.principal) }}
+                · {{ invocationStateLabel(inv.state) }}
+                · {{ formatDurationMs(inv.elapsedMs) }}
+                <template v-if="inv.completed != null && inv.total != null">
+                  · 已完成 {{ inv.completed }} / {{ inv.total }}
+                </template>
+                <template v-if="inv.errorCode"> · {{ planError(inv.errorCode) }}</template>
+              </small>
+            </span>
+            <button
+              v-if="inv.errorCode === 'USER_STOPPED'"
+              type="button"
+              :disabled="busy"
+              @click="resumeSuppression(inv)"
+            >
+              解除停止压制
+            </button>
+          </div>
+        </details>
+      </section>
       <section v-if="data.history" class="history">
         <strong>{{ filtered ? '匹配记录' : '已结束' }} {{ loaded }} / {{ total }}</strong>
         <button v-if="filtered" :disabled="busy || loading" @click="applyFilters(true)">清除筛选</button>
@@ -222,7 +478,7 @@ async function act(action: 'cancel'|'continue'|'result'|'clear-fence') {
         <button v-if="total" class="delete" :disabled="unavailable || (filtersOpen && pendingFilters)" @click="cleanup('all')">{{ filtered ? '清理全部匹配' : '清理全部已结束' }}</button>
       </section>
       <div v-if="!data.jobs.length && filtered" class="empty">没有符合条件的记录。</div>
-      <div v-else-if="!data.jobs.length" class="empty">暂无后台任务。提交任务后，可在这里查看进度和结果。</div>
+      <div v-else-if="!data.jobs.length" class="empty">暂无持久化后台 Job。日常单次工具调用可直接前往「工具中心」一步运行。</div>
       <div v-else class="columns">
         <section class="list" aria-label="任务列表">
           <template v-for="section in sections" :key="section.name">
@@ -344,6 +600,29 @@ footer { justify-content: flex-end; flex-wrap: wrap; }
 .output { white-space: pre-wrap; }
 audio { max-width: 100%; }
 li { padding-block: var(--human-spacing-1); }
+.tool-activity {
+  background: var(--human-surface);
+  border-radius: var(--human-radius-card);
+  padding: var(--human-space-panel);
+  margin-bottom: var(--human-spacing-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--human-spacing-3);
+}
+.tool-act-head, .tool-act-row, .tool-act-btns {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--human-spacing-2);
+}
+.tool-subblock, .tool-recent {
+  display: flex;
+  flex-direction: column;
+  gap: var(--human-spacing-2);
+  padding-top: var(--human-spacing-2);
+  border-top: 1px solid var(--human-border);
+}
 @media (max-width: 800px) {
 
   .columns { display: flex; flex-direction: column; gap: var(--human-spacing-2); }

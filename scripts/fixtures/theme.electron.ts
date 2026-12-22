@@ -10,7 +10,7 @@ app.setPath('userData', process.env.HUMAN_TEST_USER_DATA!)
 const root = process.env.HUMAN_TEST_ROOT!
 const pages = [
   ['pet-settings', '.pet-settings-page'], ['job-queue', '.queue'], ['hello', '.hello-content'],
-  ['pet', '.pet-stage'], ['hearing-panel', '.hearing-panel'], ['chat-panel', '.chat-panel-container'], ['agent-panel', '.agent-panel']
+  ['pet', '.pet-stage'], ['hearing-panel', '.hearing-panel'], ['chat-panel', '.chat-panel-container'], ['agent-panel', '.agent-panel'], ['tool-center', '.tc-root']
 ]
 const windows: BrowserWindow[] = []
 let settled = false
@@ -57,6 +57,18 @@ app.whenReady().then(async () => {
           { name: 'Demo', model: 'demo-chat', models: ['demo-chat', 'demo-reasoning'] },
           { name: 'Local', model: 'local-chat', models: ['local-chat'], baseUrl: 'http://127.0.0.1:11434' }
         ] } }
+        if (channel === 'toolCenter-request' && args[0] === 'activity-snapshot')
+          return { success: true, data: { invocations: [], approvals: [], runtimes: [] } }
+        if (channel === 'toolCenter-request' && args[0] === 'catalog') return { success: true, data: [
+          { toolId:'demo.read', version:'1', name:'读取示例', inputs:{}, outputs:{title:'string'}, cancellable:true }
+        ] }
+        if (channel === 'toolCenter-request' && args[0] === 'submit')
+          return { success:true, data:{ invocationId:'demo' } }
+        if (channel === 'toolCenter-request' && args[0] === 'invocation')
+          return { success:true, data:{ invocationId:'demo', state:'succeeded' } }
+        if (channel === 'toolCenter-request' && args[0] === 'result')
+          return { success:true, data:{ title:'示例工具结果' } }
+        if (channel === 'toolCenter-request') return { success: true, data: [] }
         if (channel === 'agent-listSessions') return { success: true, data: [] }
         if (channel === 'agent-requestPlanJob' && args[0] === 'result' && args[1] === 'sample') {
           if (failedOutput) return { success: true, data: { steps: [{ stepId: 'report', error: { message: '工具执行失败' } }] } }
@@ -145,6 +157,12 @@ app.whenReady().then(async () => {
     }
     const agent = windows[pages.findIndex(([page]) => page === 'agent-panel')]
     agent.setSize(540, 700)
+    const center = windows[pages.findIndex(([page]) => page === 'tool-center')]
+    await center.webContents.executeJavaScript("document.querySelector('.tb-action-bar button[type=submit]').click()")
+    await sleep(350)
+    center.webContents.send('tools:refresh', true)
+    await sleep(500)
+    assert.match(await center.webContents.executeJavaScript("document.querySelector('.tc-root').innerText"), /示例工具结果/)
     await panel.verify(agent)
     writeFileSync('/private/tmp/human-plan-dark.png', (await agent.webContents.capturePage()).toPNG())
     const spatialOverride = await windows[1].webContents.insertCSS(':root { --human-space-page: 48px !important; }')
@@ -156,7 +174,7 @@ app.whenReady().then(async () => {
     await sleep(350)
     await panel.verifyLayout(agent)
     writeFileSync('/private/tmp/human-plan-light.png', (await agent.webContents.capturePage()).toPNG())
-    console.log('THEME_PLAN_PANEL_PASS=scalar, numeric, report, speech, errors, dark and large light')
+    console.log('THEME_PLAN_PANEL_PASS=two-step report, stale task, errors, dark and large light')
     const layout = await windows[1].webContents.executeJavaScript(`(() => {
       const root = document.querySelector('.queue'), card = document.querySelector('.queue aside');
       return { padding: getComputedStyle(card).paddingTop, radius: getComputedStyle(card).borderTopLeftRadius,
@@ -202,7 +220,7 @@ app.whenReady().then(async () => {
     await queue.webContents.executeJavaScript("document.querySelector('.queue .history .delete').click()")
     await sleep(200)
     assert.deepEqual(historyAction, {ids:['sample']})
-    await queue.webContents.executeJavaScript("document.querySelector('.queue header button').click()")
+    await queue.webContents.executeJavaScript("document.querySelector('.queue header button[aria-expanded]').click()")
     await visible('.queue .filters','应用筛选')
     const filterLayout = () => queue.webContents.executeJavaScript(`(() => {
       const form = document.querySelector('.queue .filters')
