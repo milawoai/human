@@ -17,6 +17,7 @@ export function runCli(
   stdoutLimit = 64 * 1024,
   stderrLimit = 64 * 1024,
   env: NodeJS.ProcessEnv = process.env,
+  describeFailure?: (code: number | null, stderr: string) => string,
 ): Promise<string> {
   const cancelled = () => new Failure('CANCELLED', '操作已取消');
   if (signal?.aborted) return Promise.reject(cancelled());
@@ -26,6 +27,7 @@ export function runCli(
       stdio: ['pipe', 'pipe', 'pipe'],
       env,
     });
+    const errors: Buffer[] = [];
     const chunks: Buffer[] = [];
     let stdout = 0,
       stderr = 0;
@@ -57,12 +59,13 @@ export function runCli(
     child.stderr.on('error', ioError).on('data', (chunk: Buffer) => {
       stderr += chunk.length;
       if (stderr > stderrLimit) overflow();
+      else if (describeFailure && !failure) errors.push(chunk);
     });
     child.once('close', (code) => {
       clearTimeout(escalation);
       signal?.removeEventListener('abort', abort);
       if (failure) reject(failure);
-      else if (code !== 0) reject(new Failure('EXECUTION_ERROR', '工具执行失败'));
+      else if (code !== 0) reject(new Failure('EXECUTION_ERROR', describeFailure?.(code, Buffer.concat(errors).toString('utf8')) || '工具执行失败'));
       else resolve(Buffer.concat(chunks).toString('utf8'));
     });
     child.stdin.on('error', ioError).end();

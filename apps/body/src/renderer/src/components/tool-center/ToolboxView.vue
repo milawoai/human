@@ -309,7 +309,7 @@ async function pollInvocation(invocationId: string) {
     }
     return
   }
-  runError.value = planError(inv.errorCode ?? (inv.state === 'cancelled' ? 'CANCELLED' : 'EXECUTION_ERROR'))
+  runError.value = inv.report?.detail || planError(inv.errorCode ?? (inv.state === 'cancelled' ? 'CANCELLED' : 'EXECUTION_ERROR'))
 }
 
 async function runDirectly() {
@@ -322,6 +322,7 @@ async function runDirectly() {
   }
   persistCurrentPrefs(tool)
   clearPoll()
+  activeInvocation.value = null
   submitting.value = true
   runError.value = ''
   directOutput.value = null
@@ -388,6 +389,7 @@ async function runInBackground() {
     return
   }
   persistCurrentPrefs(tool)
+  activeInvocation.value = null
   submitting.value = true
   runError.value = ''
   backgroundJobId.value = ''
@@ -832,6 +834,24 @@ function copyAllOutputs() {
         </small>
       </div>
 
+      <details v-if="activeInvocation?.report" class="tb-report">
+        <summary>查看下载执行报告</summary>
+        <p>调用编号 {{ activeInvocation.invocationId }}</p>
+        <p v-if="activeInvocation.errorCode">{{ activeInvocation.errorCode }} · {{ activeInvocation.report.detail }}</p>
+        <template v-if="activeInvocation.report.path">
+          <p>本机保留最近 100 份报告</p>
+          <button type="button" class="tb-mini-btn" @click="ipc.file.openFolder(activeInvocation.report.path)">
+            打开报告位置
+          </button>
+          <p class="tb-mono">{{ activeInvocation.report.path }}</p>
+          <button type="button" class="tb-mini-btn" @click="copyText(activeInvocation.report.path, '已复制报告路径')">
+            复制报告路径
+          </button>
+          <span v-if="copyFeedback === '已复制报告路径' || copyFeedback === '复制失败'">{{ copyFeedback }}</span>
+        </template>
+        <p v-else>报告未保存到本机</p>
+      </details>
+
       <section v-if="directOutput" class="tb-result-card" aria-label="本次执行结果">
         <header class="tb-result-head">
           <strong>执行结果</strong>
@@ -1220,6 +1240,15 @@ button:disabled {
   flex-direction: row;
   background: var(--human-info-soft);
   border-color: var(--human-info);
+}
+.tb-report,
+.tb-error-card {
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.tb-report summary {
+  cursor: pointer;
+  color: var(--human-accent);
 }
 .tb-error-card {
   background: var(--human-danger-soft);

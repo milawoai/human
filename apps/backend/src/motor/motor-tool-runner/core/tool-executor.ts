@@ -352,7 +352,8 @@ export class ToolExecutor {
               const rawCode = result.error?.code;
               throw new StepFailure(
                 typeof rawCode === 'string' && /^[A-Z0-9_]{1,64}$/.test(rawCode) ? rawCode : 'EXECUTION_ERROR',
-                '工具调用失败',
+                fullId === 'yt-dlp.video.download' && typeof result.error?.message === 'string'
+                  ? result.error.message.slice(0, 1100) : '工具调用失败',
               );
             }
             const data = result.data as Record<string, unknown>;
@@ -454,7 +455,9 @@ export class ToolExecutor {
         return { success: true, data: await selected.run(values, handle.id, handle.signal) };
       } catch (error) {
         const code = error instanceof StepFailure ? error.code : 'EXECUTION_ERROR';
-        return { success: false, error: { code, message: '工具调用失败' } };
+        const message = toolId === 'yt-dlp.video.download' && error instanceof StepFailure
+          ? error.message : '工具调用失败';
+        return { success: false, error: { code, message } };
       }
     });
     void completion.catch(() => this.logger.error('工具调用账本结算失败 ' + invocationId));

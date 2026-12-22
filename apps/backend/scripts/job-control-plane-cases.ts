@@ -1182,13 +1182,17 @@ async function verifyInvocations(f: Awaited<ReturnType<typeof jobHttpFixture>>, 
 
   // Use the shipped video.info manifest but replace network access with a deterministic provider.
   const video = require('../../../packages/human-tools/yt-dlp-tool/config/yt-dlp.json');
+  let failDownload = false;
   const capability = video.capabilities[0];
   const output = { title: 'offline', uploader: 'fixture', duration: 10, webpageUrl: 'https://example.org/video' };
   await registry.register({
     descriptor: { ...video, config: {}, capabilities: video.capabilities.map((c:any) => ({
       ...c, parametersSchema: c.parameters, returnsSchema: c.returns })) },
     status: 'idle',
-    async execute(name) { return { success: true, data: name === 'video.download'
+    async execute(name) {
+      if (name === 'video.download' && failDownload)
+        return {success:false,error:{code:'EXECUTION_ERROR',message:'yt-dlp（退出码 1）ERROR: HTTP Error 403 https://example.org/?private_marker=1'}};
+      return { success: true, data: name === 'video.download'
       ? {filePath: f.directory + '/demo.mp4', sizeBytes: 123} : output }; },
   });
   try {
@@ -1205,6 +1209,20 @@ async function verifyInvocations(f: Awaited<ReturnType<typeof jobHttpFixture>>, 
       inputs: {...inputs, outputDir: f.directory}})).data.invocationId;
     await waitUntil(async () => (await get('/' + saved)).data.state === 'succeeded');
     assert.equal((await get('/' + saved + '/result')).data.filePath, f.directory + '/demo.mp4');
+    const successReport = (await get('/' + saved)).data.report;
+    assert.equal(JSON.parse(fs.readFileSync(successReport.path,'utf8')).sizeBytes, 123);
+    failDownload = true;
+    const failedDownload = (await post('', {toolId: downloadId, version: download.version,
+      inputs: {...inputs, outputDir: f.directory}})).data.invocationId;
+    await waitUntil(async () => (await get('/' + failedDownload)).data.state === 'failed');
+    const report = (await get('/' + failedDownload)).data.report;
+    assert.match(report.detail, /HTTP Error 403/);
+    const json = fs.readFileSync(report.path,'utf8');
+    assert.equal(JSON.parse(json).detail, report.detail);
+    assert(!json.includes('private_marker'));
+    assert.equal(fs.statSync(report.path).mode & 0o077, 0);
+    assert.equal((await get('/' + call)).data.report, undefined);
+    assert.equal((await get('/' + failedDownload + '/result')).success, false);
     const videoTool = adapter.getAllTools(undefined, {sessionId:'chat',runId:'turn'}).find(t=>t.name === toolId)!;
     const modelResult = await videoTool.execute('tool-call', inputs);
     assert.deepEqual(modelResult.details, output);

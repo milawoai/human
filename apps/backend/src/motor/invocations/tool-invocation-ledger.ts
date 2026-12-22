@@ -1,3 +1,4 @@
+import { saveDownloadReport } from './download-report';
 import { ToolProcesses, identifyProcess } from '../motor-tool-runner/core/tool-processes';
 import { Injectable, Optional } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
@@ -80,6 +81,7 @@ export class ToolInvocationLedger {
   private readonly db: Sqlite.Database;
   private readonly ownsConnection: boolean;
   private readonly active = new Map<string, Active>();
+  private readonly reports = new Map<string, { path?: string; detail?: string }>();
   private readonly results = new Map<string, { data: unknown; expires: number }>();
   private closing = false;
   private readonly pending = new Set<Promise<ToolResult>>();
@@ -203,6 +205,12 @@ export class ToolInvocationLedger {
     );
   }
 
+  ownerDetail(id: string) {
+    const row = this.get(id);
+    const report = this.reports.get(id);
+    return report ? { ...row, report } : row;
+  }
+
   ownerResult(id: string) {
     const item = this.results.get(id);
     if (!item || item.expires <= Date.now()) {
@@ -323,6 +331,27 @@ export class ToolInvocationLedger {
           result.success ? null : code && /^[A-Z0-9_]{1,64}$/.test(code) ? code : 'EXECUTION_ERROR',
           id,
         );
+      if (!this.closing && direct && request.toolId === 'yt-dlp' && request.capability === 'video.download') {
+        const detail = result.success ? undefined : result.error?.message?.slice(0, 1100)
+          .replace(/[\r\n].*/s, '')
+          .replace(/\b[a-z]+:\/\/\S+|\S*[?=&@]\S*/gi, '[已隐藏]')
+          .replace(/(?:cookie|authorization|bearer|password|token|api[_-]?key|signature)\b.*/i, '[已隐藏]');
+        let path: string | undefined;
+        try {
+          const row = this.get(id);
+          const data = result.data as { filePath?: string; sizeBytes?: number } | undefined;
+          if (!this.db.memory) path = saveDownloadReport(this.db.name, this.scope, {
+            invocationId: id, startedAt: row.startedAt, finishedAt: row.finishedAt!, elapsedMs: row.elapsedMs,
+            state, errorCode: row.errorCode, detail,
+            filePath: result.success ? data?.filePath : undefined,
+            sizeBytes: result.success ? data?.sizeBytes : undefined,
+          });
+        } catch {
+          console.warn('下载报告未保存', id);
+        }
+        if (this.reports.size >= 100) this.reports.delete(this.reports.keys().next().value!);
+        this.reports.set(id, { path, detail });
+      }
       if (!this.closing && direct && result.success) {
         if (this.results.size >= 100) this.results.delete(this.results.keys().next().value!);
         this.results.set(id, { data: result.data, expires: Date.now() + 30 * 60000 });
@@ -341,6 +370,7 @@ export class ToolInvocationLedger {
     for (const [id, entry] of this.active) {
       if (!entry.job && (!entry.dispatched || entry.cancellable)) this.stop(id, 'cancelled');
     }
+    this.reports.clear();
     this.results.clear();
     if (this.pending.size) {
       // Bound shutdown, not the provider promise. A late exit must not free a live lease early.

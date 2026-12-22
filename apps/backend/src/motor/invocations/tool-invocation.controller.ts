@@ -81,7 +81,7 @@ export class ToolInvocationController {
 
   @Get(':id')
   status(@Req() req: Request, @Param('id') id: string) {
-    return this.owner(req, () => this.executor.invocations.get(id));
+    return this.owner(req, () => this.executor.invocations.ownerDetail(id));
   }
 
   @Get(':id/result')

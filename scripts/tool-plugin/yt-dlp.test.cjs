@@ -23,6 +23,10 @@ if(mode==='wait'||mode==='stubborn'){
   fs.writeFileSync(${JSON.stringify(pidFile)},String(process.pid));
   setInterval(()=>{},500);
 }else if(mode==='stderr')process.stderr.write('界'.repeat(23000));
+else if(mode==='download-error'){
+  process.stderr.write('ERROR: [youtube] abc: HTTP Error 403: Forbidden https://example.org/?sig=privateValue\\nCookie: secretValue');
+  process.exitCode=1;
+}
 else if(mode.startsWith('download')){
   const dir=process.argv[process.argv.indexOf('--paths')+1];
   const out=dir+'/video.mp4';
@@ -300,6 +304,10 @@ test('download publishes a single verified file and cleans temporary files', asy
   const outputDir = fs.realpathSync(base) + '/视频 folder';
   fs.mkdirSync(outputDir);
   const run = () => tool.execute('video.download', { url: valid, outputDir }, {});
+  process.env.MOCK_MODE = 'download-error';
+  const failed = await run();
+  assert.match(failed.error.message, /退出码 1.*HTTP Error 403/);
+  assert.doesNotMatch(failed.error.message, /privateValue|secretValue|example.org/);
   for (const mode of ['download-escape','download-link','download-missing']) {
     process.env.MOCK_MODE = mode;
     assert.equal((await run()).error.code, 'INVALID_OUTPUT');
