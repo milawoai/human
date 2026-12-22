@@ -125,6 +125,7 @@ export interface ExtendedToolContext extends ToolContext {
 export class ToolExecutor {
   // Explicit resource claims can omit instance:<id>. Keep the provider alive until execute settles.
   readonly draining = new Set<string>();
+  readonly revokedInstances = new WeakSet<object>();
   private readonly executing = new Map<string, number>();
 
   hasInFlight(id: string) { return this.executing.has(id); }
@@ -478,7 +479,7 @@ export class ToolExecutor {
     }
 
     // 检查工具是否就绪
-    if (this.draining.has(toolId) || !['ready','running','unloaded','loading','releasing'].includes(tool.status)) {
+    if (this.revokedInstances.has(tool) || this.draining.has(toolId) || !['ready','running','unloaded','loading','releasing'].includes(tool.status)) {
       const result: ToolResult = {
         success: false,
         error: {
@@ -604,6 +605,7 @@ export class ToolExecutor {
             { timeoutMs: interactiveWaitTimeoutMs ?? 4000, signal: invocation.signal });
         }
         const check = () => {
+          if (this.revokedInstances.has(tool) || this.draining.has(toolId)) throw Error('TOOL_STOPPED');
           verifyGrant();
           invocation.signal.throwIfAborted();
           if (this.inspectInstance(toolId).fenced) throw Error('RESOURCE_WAIT_TIMEOUT');

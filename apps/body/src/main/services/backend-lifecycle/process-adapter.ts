@@ -225,6 +225,17 @@ export class ProcessBackendPorts implements BackendPorts {
         return call('GET', '/runtime/tools/runtimes/active')
       case 'plugin-detail':
         return call('GET', `/runtime/tools/${assertToolId(value)}`)
+      case 'development-preview':
+        return call('POST', '/runtime/tools/development/preview', { root: value })
+      case 'development-register': {
+        const req = value as { token: string; replace: boolean }
+        return call('POST', '/runtime/tools/development/register', { token: req.token, replace: req.replace === true })
+      }
+      case 'development-reload':
+      case 'development-revoke': {
+        const op = action === 'development-reload' ? 'reload' : 'revoke'
+        return call('POST', `/runtime/tools/${assertToolId(value)}/development/${op}`, { confirm: true }, 35000)
+      }
       case 'register-plugin': {
         const req = (value && typeof value === 'object' ? value : {}) as {
           toolId?: unknown

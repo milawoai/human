@@ -80,6 +80,28 @@ export class ToolManagementController {
     return this.ownerOperation(req, () => this.runner.getExecutor().invocations.processes.acknowledge(id,req.body?.confirm));
   }
 
+  @Post('development/preview')
+  @HttpCode(200)
+  preview(@Req() req: Request) {
+    return this.ownerOperation(req, () => this.config.previewDevelopment(req.body?.root));
+  }
+
+  @Post('development/register')
+  @HttpCode(200)
+  development(@Req() req: Request) {
+    return this.ownerOperation(req, () =>
+      this.config.registerDevelopment(req.body?.token, req.body?.replace === true, this.runner));
+  }
+
+  @Post(':id/development/:operation')
+  @HttpCode(200)
+  change(@Req() req: Request, @Param('id') id: string, @Param('operation') op: string) {
+    return this.ownerOperation(req, () => {
+      if (req.body?.confirm !== true || !['reload', 'revoke'].includes(op)) throw Error('INVALID_INPUT');
+      return this.config.changeDevelopment(id, op === 'revoke', this.runner);
+    });
+  }
+
   @Post(':id/register')
   @HttpCode(200)
   register(@Req() req: Request, @Param('id') id: string) {
@@ -135,6 +157,7 @@ export class ToolManagementController {
     } catch (error) {
       const reason = error instanceof Error ? error.message.split(':')[0] : '';
       const code = [
+        'DEVELOPMENT_RESTART_REQUIRED', 'PATH_ESCAPE', 'INVALID_CONTRACT', 'INVALID_PACKAGE', 'INVALID_ORIGIN',
         'INVALID_INPUT',
         'INVALID_PACKAGE_REQUEST',
         'TOOL_ALREADY_REGISTERED',
@@ -169,6 +192,9 @@ export class ToolManagementController {
           : code === 'DEPENDENCY_MISSING' ? '缺少运行依赖，请运行 doctor 查看安装提示'
           : code === 'CORE_TOOL_PROTECTED' ? '核心内置工具受保护，不可移除'
           : code === 'ATTACHED_ONLY' ? '外部附着服务不支持强制重启，仅可断开连接'
+          : code === 'TOOL_CONFIG_CHANGED' ? '目录、入口或声明变化，或确认已过期，请重新预览授权'
+          : code === 'DEVELOPMENT_RESTART_REQUIRED' ? '旧代码仍在缓存，请先重载开发包'
+          : code === 'PATH_ESCAPE' ? '路径超出包目录。开发包请单独选择真实源码目录授权'
           : code === 'TOOL_BUSY' ? '工具仍被占用，请稍后重试' : '工具状态更新失败',
       };
     }

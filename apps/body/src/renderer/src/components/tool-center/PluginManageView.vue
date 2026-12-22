@@ -236,6 +236,47 @@ async function pickPackageDirectory() {
   }
 }
 
+const preview = ref<{ root: string; id: string; name: string; version: string; entry: string; token: string; conflict: boolean }>()
+
+async function development(action: 'preview' | 'register' | 'reload' | 'revoke') {
+  if (busy.value) return
+  busy.value = true
+  regError.value = regNotice.value = actionError.value = actionFeedback.value = ''
+  const registration = action === 'preview' || action === 'register'
+  try {
+    let value: unknown = selectedId.value
+    if (action === 'preview') {
+      preview.value = undefined
+      const choice = await ipc.toolCenter.pickPath({ kind: 'directory' })
+      if (!choice.success || choice.data?.canceled) return
+      value = choice.data.path
+    } else if (action === 'register') {
+      if (!preview.value) return
+      value = { token: preview.value.token, replace: preview.value.conflict }
+      preview.value = undefined
+    }
+    const reply = await ipc.toolCenter.request('development-' + action, value)
+    if (!reply.success) throw Error(reply.msg || '开发插件操作失败')
+    if (action === 'preview') {
+      preview.value = reply.data
+      return
+    }
+    if (registration) {
+      regNotice.value = '开发包已登记，默认禁用。请体检并确认权限。'
+      selectedId.value = reply.data.id
+    } else {
+      actionFeedback.value = action === 'reload' ? '后端已重启，请重新启用。' : '已撤销源码授权。'
+    }
+    emit('changed')
+  } catch (error) {
+    const message = error instanceof Error ? error.message : '开发插件操作失败'
+    if (registration) regError.value = message
+    else actionError.value = message
+  } finally {
+    busy.value = false
+  }
+}
+
 async function submitRegisterPlugin() {
   if (busy.value) return
   regError.value = ''
@@ -618,7 +659,19 @@ const allConflictCallsCancellable = computed(
             执行静态预检并登记（默认禁用）
           </button>
         </div>
-        <p v-if="regNotice" class="pm-feedback-ok" role="status">{{ regNotice }}</p>
+        <div class="pm-reg-btns">
+          <button type="button" class="pm-secondary-btn" :disabled="busy" @click="development('preview')">选择本地开发包…</button>
+        </div>
+        <section v-if="preview" class="pm-callout tone-info">
+          <strong>{{ preview.name }} · {{ preview.version }} · {{ preview.id }}</strong>
+          <p>{{ preview.root }} / {{ preview.entry }}</p>
+          <p>启用后将以本机权限运行源码及其依赖。只信任你审核过的目录。确认有效期为两分钟。</p>
+          <button type="button" class="pm-primary-btn" :disabled="busy" @click="development('register')">
+            {{ preview.conflict ? '备份并替换同名登记，保持禁用' : '信任此目录并登记，保持禁用' }}
+          </button>
+          <button type="button" class="pm-secondary-btn" @click="preview = undefined">取消</button>
+        </section>
+        <p v-if="regNotice"  class="pm-feedback-ok" role="status">{{ regNotice }}</p>
         <p v-if="regError" class="pm-feedback-err" role="alert">{{ regError }}</p>
       </form>
     </section>
@@ -709,6 +762,10 @@ const allConflictCallsCancellable = computed(
           </div>
 
           <div class="pm-head-actions">
+            <template v-if="detail.origin === 'development'">
+              <button type="button" class="pm-secondary-btn" :disabled="busy" @click="development('reload')">重载开发包…</button>
+              <button type="button" class="pm-secondary-btn" :disabled="busy" @click="development('revoke')">撤销源码授权…</button>
+            </template>
             <button
               v-if="!detail.enabled"
               type="button"

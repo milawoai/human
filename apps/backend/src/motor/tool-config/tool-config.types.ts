@@ -9,7 +9,7 @@ import type { ResourceRequirement } from '../resources/resource.types';
 export type ToolConfigType = 'builtin' | 'process' | 'shell';
 
 /** 工具来源（与执行方式正交）：core 宿主内置 | bundled 随工程分发 | installed 工程外安装 */
-export type ToolConfigOrigin = 'core' | 'bundled' | 'installed';
+export type ToolConfigOrigin = 'core' | 'bundled' | 'installed' | 'development';
 
 /** 工具接口类型 */
 export type ToolInterfaceType = 'http' | 'websocket' | 'grpc' | 'stdin' | 'file' | 'process';
@@ -139,6 +139,7 @@ export interface ToolConfig {
   contractVersion?: string;
   /** 工具来源：core / bundled / installed（与 type 执行方式正交） */
   origin?: ToolConfigOrigin;
+  development?: import('../motor-tool-runner/core/development-source').DevelopmentSource;
 }
 
 /**

@@ -127,6 +127,7 @@ export class ToolPolicy {
 
   private key(t: ToolDescriptor, c: ToolCapability, a: Actor) {
     return JSON.stringify([
+      ...(t.origin === 'development' ? ['development', t.developmentRegistration] : []),
       t.id,
       t.version,
       c.name,

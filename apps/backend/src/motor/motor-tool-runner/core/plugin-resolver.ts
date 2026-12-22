@@ -23,7 +23,9 @@ export function defaultPluginRoots(): string[] {
   return [path.join(os.homedir(), '.ai_secretary', 'plugins', 'node_modules')];
 }
 
-type Options = { origin?: import('./tool-descriptor').ToolOrigin };
+import { sourceIdentity, type DevelopmentSource } from './development-source';
+import { isDeepStrictEqual } from 'node:util';
+type Options = { development?: DevelopmentSource; origin?: import('./tool-descriptor').ToolOrigin };
 export function isValidPackageSpecifier(name: string) {
   return (
     typeof name === 'string' &&
@@ -37,9 +39,24 @@ export function assertWithinDir(base: string, target: string) {
   if (file !== root && !file.startsWith(root + path.sep)) throw Error('PATH_ESCAPE');
   return file;
 }
+// Node caches both CJS and ESM by path. A changed registration must not reuse old code.
+const loadedDevelopment = new Map<string, string>();
 export class PluginResolver {
   constructor(readonly roots: string[] = defaultPluginRoots()) {}
   packageDir(name: string, options: Options = {}) {
+    if (options.origin === 'development') {
+      if (!options.development) throw Error('INVALID_ORIGIN');
+      const { registration, ...expected } = options.development;
+      if (!registration || name !== expected.name || !isValidPackageSpecifier(name) ||
+          !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(expected.id)) throw Error('INVALID_PACKAGE');
+      const root = fs.realpathSync(expected.root);
+      const entry = this.entryIn(root);
+      if (!entry || !isDeepStrictEqual(sourceIdentity(root, expected.id, name, entry), expected))
+        throw Error('TOOL_CONFIG_CHANGED');
+      if (loadedDevelopment.has(entry) && loadedDevelopment.get(entry) !== registration)
+        throw Error('DEVELOPMENT_RESTART_REQUIRED');
+      return root;
+    }
     if (options.origin !== undefined && !['core', 'bundled', 'installed'].includes(options.origin))
       throw Error('INVALID_ORIGIN');
     if (!isValidPackageSpecifier(name)) throw Error('INVALID_PACKAGE');
@@ -58,6 +75,7 @@ export class PluginResolver {
   resolveEntry(name: string, options: Options = {}) {
     const dir = this.packageDir(name, options);
     if (!dir) return null;
+    if (options.origin === 'development') return path.join(dir, options.development!.entry);
     if (options.origin !== 'installed') {
       let host: string | undefined;
       try {
@@ -104,6 +122,10 @@ export class PluginResolver {
     const entry = this.resolveEntry(specifier, options);
     if (!entry) {
       throw new Error(`插件包 ${specifier} 未找到（查找范围：宿主 node_modules + ${this.roots.join(', ')}）`);
+    }
+    if (options.origin === 'development') {
+      const registration = options.development!.registration;
+      loadedDevelopment.set(entry, registration);
     }
     const dynamicImport = new Function('u', 'return import(u)') as (u: string) => Promise<unknown>;
     return (await dynamicImport(pathToFileURL(entry).href)) as Record<string, unknown>;

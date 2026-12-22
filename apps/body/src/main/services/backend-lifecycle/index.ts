@@ -199,5 +199,30 @@ export async function requestPlanJob(action: 'tools' | 'submit' | 'status' | 're
 
 export async function requestToolsCenter(action: string, value?: unknown) {
   if (!manager || quitting || applying) throw Error('暂时无法连接托管后端')
+  if (action === 'development-reload' || action === 'development-revoke') {
+    const reload = action === 'development-reload'
+    const answer = await dialog.showMessageBox({
+      type: 'warning', buttons: ['取消', reload ? '停用并重启后端' : '撤销授权'], cancelId: 0, defaultId: 0,
+      message: reload ? '确认重启整个托管后端？' : '撤销本地源码授权？',
+      detail: String(value) + (reload
+        ? ' 将停用，其他窗口会短暂断开。重启后请重新启用。入口或声明已变化时请重新登记。'
+        : ' 将停止接收新调用并移除登记，保留源码、软链接及历史记录。'),
+    })
+    if (answer.response !== 1) return { success: false, msg: '已取消' }
+    const verifyIdle = async () => {
+      const queue = await snapshot()
+      const active = await manager!.ports.requestToolsCenter('invocations')
+      if (!queue.success || queue.data?.limits?.managedCount !== 0 || !active.success ||
+        !Array.isArray(active.data) || active.data.some((i: { state: string }) => ['waiting','running','cancelling','timing_out'].includes(i.state)))
+        throw Error('后台任务或工具仍在使用，请等待结束后重试')
+    }
+    if (reload) await verifyIdle()
+    const result = await manager.ports.requestToolsCenter(action, value)
+    if (reload && result.success) {
+      await verifyIdle()
+      await restart('node')
+    }
+    return result
+  }
   return manager.ports.requestToolsCenter(action, value)
 }

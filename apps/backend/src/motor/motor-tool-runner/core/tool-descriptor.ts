@@ -14,7 +14,7 @@ export type { ToolContext } from './tool-context';
 export type ToolType = 'builtin' | 'process' | 'shell';
 
 /** 工具来源（与执行方式正交）：core 宿主内置 | bundled 随工程分发 | installed 工程外安装 */
-export type ToolOrigin = 'core' | 'bundled' | 'installed';
+export type ToolOrigin = 'core' | 'bundled' | 'installed' | 'development';
 
 /** 工具状态 */
 export type ToolStatus =
@@ -145,6 +145,7 @@ export interface ToolDescriptor {
   contractVersion?: string;
   /** 工具来源：core / bundled / installed（与 type 执行方式正交） */
   origin?: ToolOrigin;
+  developmentRegistration?: string;
 }
 
 /** 工具元数据 — 用于工具注册表管理 */

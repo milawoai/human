@@ -12,17 +12,20 @@ import type { ToolConfig } from './tool-config.types';
 export function assertToolId(id: string) {
   if (typeof id !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(id)) throw Error('INVALID_TOOL_ID');
 }
-export function preflight(dir: string, id: string, name?: string) {
+export function preflight(dir: string, id: string, name?: string, development = false) {
   assertToolId(id);
+  let remaining = 64 * 1024 * 1024;
   function scan(folder: string) {
     for (const item of fs.readdirSync(folder, { withFileTypes: true })) {
       const file = path.join(folder, item.name);
       if (item.isSymbolicLink()) throw Error('PATH_ESCAPE');
       if (item.isDirectory()) {
+        if (development && ['.venv', 'node_modules', '__pycache__'].includes(item.name)) continue;
         if (item.name !== '.git') scan(file);
         continue;
       }
       if (!item.isFile()) throw Error('INVALID_FILE');
+      if (development && (remaining -= fs.statSync(file).size) < 0) throw Error('INVALID_PACKAGE');
       const content = fs.readFileSync(file, 'utf8');
       if (
         /-----BEGIN .*PRIVATE KEY-----|sk-[\w-]{16,}|(?:api[_-]?key|password|token|secret)["']?\s*[:=]\s*["'](?!\$\{)[^"']+["']/i.test(
@@ -53,6 +56,8 @@ export function preflight(dir: string, id: string, name?: string) {
     throw Error('LIFECYCLE_SCRIPT');
   const config: ToolConfig = read('config/' + id + '.json');
   if (
+    config.development !== undefined || config.origin === 'development' ||
+    (development && config.version !== pkg.version) ||
     config.id !== id ||
     config.providerModule !== pkg.name ||
     config.type !== 'builtin' ||

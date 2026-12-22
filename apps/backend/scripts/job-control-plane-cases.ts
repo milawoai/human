@@ -871,6 +871,45 @@ async function verifyPluginManagement(
     assert.equal(active(), undefined);
     assert(!registry.has(id));
     assert.equal(await catalog(), undefined);
+    const root = fs.realpathSync(f.directory) + '/local-source';
+    fs.mkdirSync(root + '/config', { recursive: true });
+    fs.writeFileSync(root + '/package.json', JSON.stringify({ name:'demo-local', version:'1', main:'index.js' }));
+    fs.writeFileSync(root + '/config/demo.json', JSON.stringify({
+      id:'demo', name:'Demo', type:'builtin', version:'1', providerModule:'demo-local',
+      capabilities:[{name:'read'}],
+    }));
+    const script = 'require("node:fs").writeFileSync(__dirname + "/loaded","yes")';
+    fs.writeFileSync(root + '/index.js', script);
+    const dev = (path: string, body: unknown, auth = headers) => httpJson(directory + '/' + path, {
+      method: 'POST', headers: auth, body:JSON.stringify(body),
+    });
+    for (const auth of [{}, {...headers, origin:'https://invalid.example'}]) {
+      for (const path of ['development/preview','development/register','demo/development/reload','demo/development/revoke'])
+        assert.equal((await dev(path, {root}, auth as Record<string,string>)).status, 401);
+    }
+    assert.equal((await register({...pkg, origin:'development'})).body.success, false);
+    const preview = async () => (await dev('development/preview', {root})).body.data.token;
+    const accept = async (token:string) => (await dev('development/register', {token})).body;
+    const stale = await preview();
+    fs.writeFileSync(root + '/index.js', script + ';');
+    assert.equal((await accept(stale)).code,'TOOL_CONFIG_CHANGED');
+    const token = await preview();
+    assert.equal((await accept(token)).data.enabled,false);
+    assert.equal((await accept(token)).success,false);
+    assert.equal((await accept(await preview())).code,'TOOL_ALREADY_REGISTERED');
+    assert.equal((await dev('demo/enable',{})).body.success,true);
+    assert.equal(registry.loaded('demo'),false);
+    assert.equal((await dev('demo/development/reload',{confirm:true})).body.data.restartRequired,true);
+    fs.renameSync(root,root + '-old');
+    fs.cpSync(root + '-old',root,{recursive:true});
+    assert.equal((await dev('demo/doctor',{})).body.success,false);
+    fs.renameSync(root + '/index.js',root + '/original.js');
+    fs.symlinkSync(root + '-old/index.js',root + '/index.js');
+    assert.equal((await dev('development/preview',{root})).body.code,'PATH_ESCAPE');
+    assert.equal((await dev('demo/development/revoke',{confirm:true})).body.data.revoked,true);
+    assert.equal((await dev('demo/enable',{})).body.success,false);
+    assert(fs.existsSync(root + '/original.js') && !fs.existsSync(root + '/loaded') && !fs.existsSync(root + '-old/loaded'));
+    console.log('PASS: development Owner preview, replay, conflict, reload, identity, escape and revoke');
     assert.equal(registry.get('parallel'), other);
     assert.equal(pool.inspect('parallel:custom').activeCount, 1);
     await assert.rejects(motor.unloadSingleTool('parallel'), /TOOL_BUSY/);

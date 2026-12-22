@@ -5,6 +5,7 @@
  * 配置在每次获取时重新加载（无缓存）
  */
 import { Injectable, Logger, Optional } from '@nestjs/common';
+import { sourceIdentity } from '../motor-tool-runner/core/development-source';
 import { spawn } from 'child_process';
 import * as http from 'http';
 import * as https from 'https';
@@ -135,7 +136,7 @@ export class ToolConfigService {
               config.providerModule,
               config.providerExport,
               config.id,
-              config.origin,
+              config.origin, config.development,
             );
             if (!provider || provider.providerId !== config.id) continue;
             dynamicProviders.push(provider);
@@ -181,12 +182,12 @@ export class ToolConfigService {
     moduleName: string,
     exportName: string | undefined,
     toolId: string,
-    origin?: ToolConfig['origin'],
+    origin?: ToolConfig['origin'], development?: ToolConfig['development'],
   ): Promise<BuiltinToolProvider | null> {
     try {
       // 经 PluginResolver 解析入口（宿主 node_modules → 插件根目录 ~/.ai_secretary/plugins），
       // 使工程外安装的插件包可被加载
-      const mod = await this.resolver.importModule(moduleName, { origin });
+      const mod = await this.resolver.importModule(moduleName, { origin, development });
       // namespace 保留原生形态（见 PluginResolver.importModule 约定）：
       // - 显式指定导出名：优先具名导出，回退 default 上的同名属性
       // - 未指定：优先具名 create 工厂，回退 default（CJS 的 module.exports 即在此）
@@ -407,7 +408,98 @@ export class ToolConfigService {
     if (!config || config.id !== id) throw Error('INVALID_CONFIG');
     return { item, config, file };
   }
-  // Project only management fields; never expose provider configuration, paths or credentials.
+  private readonly previews = new Map<string, { root: string; snapshot: string; until: number }>();
+
+  private inspectDevelopment(root: string) {
+    if (typeof root !== 'string' || !path.isAbsolute(root) || fs.realpathSync(root) !== root)
+      throw Error('INVALID_PACKAGE');
+    const dir = assertWithinDir(root, path.join(root, 'config'));
+    const files = fs.readdirSync(dir).filter(file => file.endsWith('.json'));
+    if (files.length !== 1) throw Error('INVALID_CONFIG');
+    const id = files[0].slice(0, -5);
+    const config = preflight(root, id, undefined, true);
+    if (!this.contractRegistry.validateTool(this.describe(config)).ok) throw Error('INVALID_CONTRACT');
+    const source = sourceIdentity(root, id, config.providerModule!, this.resolver.entryIn(root)!);
+    const index = this.loadIndexStrict();
+    for (const item of index.tools) {
+      if (item.id !== id && this.loadToolConfig(item.configFile)?.providerModule === source.name)
+        throw Error('TOOL_ALREADY_REGISTERED');
+    }
+    const old = index.tools.some(t => t.id === id) ? this.detail(index, id) : undefined;
+    this.assertRemovable(id, old?.config);
+    return { source, config, old, index, snapshot: JSON.stringify([source, config, old]) };
+  }
+
+  previewDevelopment(root: string) {
+    const { source, config, old, snapshot } = this.inspectDevelopment(root);
+    const token = randomUUID();
+    for (const [id, p] of this.previews) if (p.until <= Date.now()) this.previews.delete(id);
+    if (this.previews.size >= 32) throw Error('TOOL_BUSY');
+    this.previews.set(token, { root, snapshot, until: Date.now() + 120000 });
+    return { token, ...source, version: config.version, conflict: !!old, enabled: !!old?.item.enabled };
+  }
+
+  async registerDevelopment(token: string, replace: boolean, runner: MotorToolRunnerService) {
+    const preview = this.previews.get(token);
+    this.previews.delete(token);
+    if (!preview || preview.until <= Date.now()) throw Error('TOOL_CONFIG_CHANGED');
+    const release = this.acquireLock(0);
+    try {
+      const current = this.inspectDevelopment(preview.root);
+      if (current.snapshot !== preview.snapshot) throw Error('TOOL_CONFIG_CHANGED');
+      const { source, config, old, index } = current;
+      if (old && !replace) throw Error('TOOL_ALREADY_REGISTERED');
+      if (old) {
+        if (runner.isToolRegistered(source.id)) await runner.unloadSingleTool(source.id);
+        if (this.inspectDevelopment(preview.root).snapshot !== preview.snapshot) throw Error('TOOL_CONFIG_CHANGED');
+        this.atomic(path.join(this.toolsDir, source.id + '-' + randomUUID() + '.backup.json'),
+          { item: old.item, config: old.config });
+        old.item.enabled = false;
+        this.commit(index);
+      }
+      const development = { ...source, registration: randomUUID() };
+      return this.persist(index, { ...config, origin: 'development', development }, false, !old);
+    } finally { release(); }
+  }
+
+  async changeDevelopment(id: string, revoke: boolean, runner: MotorToolRunnerService) {
+    const release = this.acquireLock(0);
+    try {
+      const index = this.loadIndexStrict();
+      const { item, config, file } = this.detail(index, id);
+      if (config.origin !== 'development' || !config.development) throw Error('INVALID_ORIGIN');
+      this.assertRemovable(id, config);
+      const executor = runner.getExecutor();
+      if (executor.draining.has(id)) throw Error('TOOL_BUSY');
+      item.enabled = false;
+      this.commit(index);
+      // Keep admission closed after a timeout until a subsequent unload or host restart.
+      const instance = runner.getRegistry().get(id);
+      if (instance) executor.revokedInstances.add(instance);
+      executor.draining.add(id);
+      try {
+        const ledger = executor.invocations;
+        for (const call of ledger.activeFor(id))
+          if (call.state === 'waiting' && call.cancellable) ledger.cancel(call.invocationId);
+        const until = Date.now() + 30000;
+        while (ledger.activeFor(id).length) {
+          if (Date.now() >= until) throw Error('TOOL_BUSY');
+          await new Promise(resolve => setTimeout(resolve, 50));
+        }
+      } finally { executor.draining.delete(id); }
+      if (runner.isToolRegistered(id)) await runner.unloadSingleTool(id);
+      if (revoke) this.removeDetail(index, item, file);
+      else {
+        try { this.resolver.packageDir(config.providerModule!, config); }
+        catch (error) {
+          if (!(error instanceof Error) || error.message !== 'DEVELOPMENT_RESTART_REQUIRED') throw error;
+        }
+      }
+      return { id, enabled: false, revoked: revoke, restartRequired: !revoke };
+    } finally { release(); }
+  }
+
+  // Project only management fields; never expose provider configuration or credentials.
   describeRegistration(id: string, runner?: MotorToolRunnerService) {
     const { item, config } = this.detail(this.loadIndexStrict(), id);
     const descriptor = this.describe(config);
@@ -567,7 +659,10 @@ export class ToolConfigService {
     return this.unregisterTool(id);
   }
   saveToolConfig(config: ToolConfig) {
+    if (config.development || config.origin === 'development') throw Error('INVALID_ORIGIN');
     return this.write((index) => {
+      if (index.tools.some(t => t.id === config.id) && this.detail(index, config.id).config.development)
+        throw Error('INVALID_ORIGIN');
       this.persist(index, config, index.tools.find((t) => t.id === config.id)?.enabled ?? false);
       return true;
     });
@@ -598,7 +693,7 @@ export class ToolConfigService {
         if (!this.contractRegistry.validateTool(descriptor).ok) throw Error('INVALID_CONTRACT');
         const factory = async () => {
           const provider = config.providerModule ? await this.loadProviderFromModule(
-            config.providerModule, config.providerExport, item.id, config.origin) : undefined;
+            config.providerModule, config.providerExport, item.id, config.origin, config.development) : undefined;
           if (config.providerModule && provider?.providerId !== item.id) throw Error('TOOL_UNAVAILABLE');
           return this.toToolInstance(structuredClone(config), provider ? [provider] : providers);
         };
@@ -680,6 +775,7 @@ export class ToolConfigService {
       category: config.category,
       contractVersion: config.contractVersion,
       origin: config.origin,
+      developmentRegistration: config.development?.registration,
       dependencies: config.dependencies,
     };
 
