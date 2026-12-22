@@ -14,6 +14,7 @@ const pages = [
 ]
 const windows: BrowserWindow[] = []
 let settled = false
+let submissions = 0
 let failedOutput = false
 const rgb = (value: string) => 'rgb(' + [1, 3, 5].map(index => parseInt(value.slice(index, index + 2), 16)).join(', ') + ')'
 async function read(window: BrowserWindow, selector: string) {
@@ -63,9 +64,9 @@ app.whenReady().then(async () => {
           { toolId:'demo.read', version:'1', name:'读取示例', inputs:{}, outputs:{title:'string',filePath:'string'}, cancellable:true }
         ] }
         if (channel === 'toolCenter-request' && args[0] === 'submit')
-          return { success:true, data:{ invocationId:'demo' } }
+          return { success:true, data:{ invocationId:'demo', jobId:'legacy', attempt: ++submissions } }
         if (channel === 'toolCenter-request' && args[0] === 'invocation')
-          return { success:true, data:{ invocationId:'demo', state:'succeeded' } }
+          return { success:true, data:{ invocationId:'demo', jobId:'legacy', state: submissions === 1 ? 'succeeded' : 'running' } }
         if (channel === 'toolCenter-request' && args[0] === 'result')
           return { success:true, data:{ title:'示例工具结果', filePath:'/tmp/测试 视频/example.mp4' } }
         if (channel === 'toolCenter-request') return { success: true, data: [] }
@@ -166,6 +167,31 @@ app.whenReady().then(async () => {
     const saved = await center.webContents.executeJavaScript("document.querySelector('.tb-kv-grid').innerText")
     for (const text of ['本地保存路径', '/tmp/测试 视频/example.mp4', '复制', '打开位置'])
       assert(saved.includes(text), text)
+    const centerJs = (code: string) => center.webContents.executeJavaScript(code)
+    const tab = (index: number) => centerJs(`document.querySelectorAll('.tc-tab')[${index}].click()`)
+    assert.equal(await centerJs("document.querySelectorAll('.tc-tab').length"), 3)
+    await tab(1)
+    await sleep(250)
+    assert.match(await centerJs("document.querySelector('.tc-tab.active').innerText"), /后台任务.*2/)
+    await centerJs("document.querySelector('.queue header button[aria-expanded]').click()")
+    await centerJs(`(() => {
+      const field = document.querySelector('.queue input[type=search]')
+      field.value = '保留条件'
+      field.dispatchEvent(new Event('input', {bubbles:true}))
+    })()`)
+    await tab(2)
+    assert(await centerJs("!!document.querySelector('.pm-shell').offsetHeight"))
+    await tab(0)
+    assert.equal(await centerJs("document.querySelector('.tb-kv-grid').innerText"), saved)
+    await centerJs("document.querySelector('.tb-action-bar button[type=submit]').click()")
+    await sleep(200)
+    await centerJs("document.querySelector('.tb-action-bar .tb-secondary-btn').click()")
+    await sleep(550)
+    assert.equal(submissions, 2)
+    assert.equal(await centerJs("document.querySelector('.queue input[type=search]').value"), '保留条件')
+    assert.match(await centerJs("document.querySelector('.queue aside').innerText"), /Claude Code/)
+    assert.match(await centerJs("document.querySelector('.tc-tab.active').innerText"), /后台任务/)
+    console.log('WORK_CENTER_PASS=three tabs, result and filter retained, same job selected without resubmission')
     await panel.verify(agent)
     writeFileSync('/private/tmp/human-plan-dark.png', (await agent.webContents.capturePage()).toPNG())
     const spatialOverride = await windows[1].webContents.insertCSS(':root { --human-space-page: 48px !important; }')

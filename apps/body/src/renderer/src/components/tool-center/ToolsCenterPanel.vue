@@ -3,36 +3,45 @@ import { computed, inject, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import type { IpcProxy } from '@renderer/plugin/ipc'
 import {
-  principalLabel,
   type CapabilityGrantRecord,
   type DirectTool,
-  type PendingApproval,
+  type ToolActivitySnapshot,
   type PluginSummary,
   type RuntimeStatusRecord,
 } from '@shared/toolCenter'
+import JobQueuePanel from '../job-queue/JobQueuePanel.vue'
 import ToolboxView from './ToolboxView.vue'
 import PluginManageView from './PluginManageView.vue'
 
 const ipc = inject<IpcProxy>('ipc')!
 const route = useRoute()
 
-const tab = ref<'toolbox' | 'manage'>(route.query.tab === 'manage' ? 'manage' : 'toolbox')
+type Tab = 'toolbox' | 'queue' | 'manage'
+const tab = ref<Tab>(route.query.tab === 'manage' || route.query.tab === 'queue' ? route.query.tab : 'toolbox')
+const queue = ref<InstanceType<typeof JobQueuePanel>>()
 const online = ref(false)
 const loading = ref(false)
 const error = ref('')
-const approvalBusy = ref(false)
-const approvalFeedback = ref('')
-
+const managed = ref(0)
+const approvalCount = ref(0)
 const catalog = ref<DirectTool[]>([])
 const plugins = ref<PluginSummary[]>([])
 const grants = ref<CapabilityGrantRecord[]>([])
-const approvals = ref<PendingApproval[]>([])
 const runtimes = ref<RuntimeStatusRecord[]>([])
+const attentionCount = computed(() => runtimes.value.filter(r => r.fenced).length)
 
-const attentionCount = computed(() => {
-  const fencedCount = runtimes.value.filter(r => r.fenced).length
-  return approvals.value.length + fencedCount
-})
+function onActivity(snapshot: ToolActivitySnapshot) {
+  runtimes.value = snapshot.runtimes
+  approvalCount.value = snapshot.approvals.length
+}
+function openQueue(jobId?: string) {
+  tab.value = 'queue'
+  queue.value?.showJob(jobId)
+}
+function refreshAll() {
+  scheduleRefresh()
+  queue.value?.schedule()
+}
 
 let closed = false
 let pendingRefresh = false
@@ -47,19 +56,15 @@ async function refresh() {
   }
   loading.value = true
   try {
-    const [catRes, plugRes, grantRes, appRes, rtRes] = await Promise.all([
+    const [catRes, plugRes, grantRes] = await Promise.all([
       ipc.toolCenter.request('catalog'),
       ipc.toolCenter.request('plugins'),
       ipc.toolCenter.request('grants'),
-      ipc.toolCenter.request('approvals'),
-      ipc.toolCenter.request('active-runtimes'),
     ])
     if (!plugRes.success) throw Error(plugRes.msg || '无法连接托管后端')
     catalog.value = catRes.success && Array.isArray(catRes.data) ? (catRes.data as DirectTool[]) : []
     plugins.value = Array.isArray(plugRes.data) ? (plugRes.data as PluginSummary[]) : []
     grants.value = grantRes.success && Array.isArray(grantRes.data) ? (grantRes.data as CapabilityGrantRecord[]) : []
-    approvals.value = appRes.success && Array.isArray(appRes.data) ? (appRes.data as PendingApproval[]) : []
-    runtimes.value = rtRes.success && Array.isArray(rtRes.data) ? (rtRes.data as RuntimeStatusRecord[]) : []
     error.value = ''
   } catch (e) {
     error.value = e instanceof Error ? e.message : '暂时无法连接桌面托管的后端'
@@ -81,23 +86,6 @@ function scheduleRefresh() {
   }
 }
 
-async function decideApproval(id: string, allow: boolean) {
-  if (approvalBusy.value) return
-  approvalBusy.value = true
-  approvalFeedback.value = ''
-  try {
-    const reply = await ipc.toolCenter.request('decide-approval', { id, allow })
-    if (!reply.success) {
-      approvalFeedback.value = reply.msg || '该审批已过期或已处理'
-    } else {
-      approvalFeedback.value = allow ? '已批准本次工具执行' : '已拒绝本次工具执行'
-    }
-    scheduleRefresh()
-  } finally {
-    approvalBusy.value = false
-  }
-}
-
 let stopRefreshListener: (() => void) | undefined
 let stopTabListener: (() => void) | undefined
 
@@ -107,7 +95,8 @@ onMounted(() => {
     scheduleRefresh()
   })
   stopTabListener = window.electron.ipcRenderer.on('tools:tab', (_: unknown, nextTab?: string) => {
-    if (nextTab === 'toolbox' || nextTab === 'manage') tab.value = nextTab
+    if (nextTab === 'queue') openQueue()
+    else if (nextTab === 'toolbox' || nextTab === 'manage') tab.value = nextTab
   })
   window.electron.ipcRenderer.send('tools:ready')
   window.addEventListener('focus', scheduleRefresh)
@@ -129,16 +118,16 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <main class="tc-root">
+  <main class="tc-root" :class="{ 'tc-queue': tab === 'queue' }">
     <header class="tc-header">
       <div class="tc-brand">
-        <h1>工具中心</h1>
-        <small role="status">
+        <h1>工作中心</h1>
+        <small v-if="tab !== 'queue'" role="status">
           {{ error ? '连接异常' : online ? '实时同步' : '定时同步' }}
         </small>
       </div>
 
-      <nav class="tc-tabs" role="tablist" aria-label="工具中心视图切换">
+      <nav class="tc-tabs" role="tablist" aria-label="工作中心视图切换">
         <button
           type="button"
           role="tab"
@@ -153,6 +142,17 @@ onUnmounted(() => {
           type="button"
           role="tab"
           class="tc-tab"
+          :aria-selected="tab === 'queue'"
+          :class="{ active: tab === 'queue' }"
+          @click="openQueue()"
+        >
+          后台任务 ({{ managed }})
+          <span v-if="approvalCount" class="tc-alert-pill">{{ approvalCount }} 待审批</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          class="tc-tab"
           :aria-selected="tab === 'manage'"
           :class="{ active: tab === 'manage' }"
           @click="tab = 'manage'"
@@ -162,74 +162,35 @@ onUnmounted(() => {
         </button>
       </nav>
 
-      <div class="tc-actions">
-        <button type="button" class="tc-btn" @click="ipc.jobQueue.openQueue()">
-          后台任务
-        </button>
-        <button type="button" class="tc-btn" :disabled="loading" @click="refresh()">
-          刷新
-        </button>
-      </div>
+      <button type="button" class="tc-btn" :disabled="loading" @click="refreshAll()">刷新</button>
     </header>
 
-    <p v-if="error" class="tc-error-banner" role="alert">
+    <p v-if="error && tab !== 'queue'" class="tc-error-banner" role="alert">
       {{ error }}。请确认由本次桌面应用托管启动后端服务。
     </p>
 
-    <section v-if="approvals.length" class="tc-approvals" aria-label="待确认单次工具调用审批">
-      <div class="tc-app-header">
-        <strong>待你确认的工具调用请求（{{ approvals.length }}）</strong>
-        <small>单次审批绑定当前规范化参数，60 秒未确认自动拒绝。</small>
-      </div>
-      <div v-for="item in approvals" :key="item.id" class="tc-app-card">
-        <div class="tc-app-info">
-          <div>
-            <strong>{{ principalLabel(item.caller.principal) }}</strong>
-            申请调用
-            <code class="tc-mono">{{ item.toolId }}.{{ item.capability }}</code>
-            <span v-if="item.directory" class="tc-mono">（目录：{{ item.directory }}）</span>
-          </div>
-          <details>
-            <summary>查看本次参数明细</summary>
-            <pre class="tc-mono">{{ JSON.stringify(item.params, null, 2) }}</pre>
-          </details>
-        </div>
-        <div class="tc-app-btns">
-          <button
-            type="button"
-            class="tc-primary-btn"
-            :disabled="approvalBusy"
-            @click="decideApproval(item.id, true)"
-          >
-            允许本次执行
-          </button>
-          <button
-            type="button"
-            class="tc-danger-btn"
-            :disabled="approvalBusy"
-            @click="decideApproval(item.id, false)"
-          >
-            拒绝
-          </button>
-        </div>
-      </div>
-      <small v-if="approvalFeedback" role="status">{{ approvalFeedback }}</small>
-    </section>
-
     <ToolboxView
-      v-if="tab === 'toolbox'"
+      v-show="tab === 'toolbox'"
+      @show-job="openQueue"
       :tools="catalog"
       :loading="loading"
       @open-manage="tab = 'manage'"
-      @activity-changed="scheduleRefresh"
+      @activity-changed="refreshAll"
+    />
+    <JobQueuePanel
+      v-show="tab === 'queue'"
+      ref="queue"
+      @count="managed = $event"
+      @activity="onActivity"
+      @open-manage="tab = 'manage'"
     />
     <PluginManageView
-      v-else
+      v-show="tab === 'manage'"
       :plugins="plugins"
       :grants="grants"
       :runtimes="runtimes"
       :loading="loading"
-      @changed="scheduleRefresh"
+      @changed="refreshAll"
     />
   </main>
 </template>
@@ -248,29 +209,29 @@ onUnmounted(() => {
   overflow-y: auto;
   overflow-wrap: anywhere;
 }
-.tc-header,
-.tc-brand,
-.tc-tabs,
-.tc-actions,
-.tc-app-header,
-.tc-app-card,
-.tc-app-btns {
+.tc-queue {
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+}
+.tc-queue .tc-header {
+  padding: var(--human-space-page) var(--human-space-page) 0;
+}
+.tc-header, .tc-brand, .tc-tabs {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--human-spacing-3);
+  gap: var(--human-space-related);
 }
-.tc-header,
-.tc-app-header,
-.tc-app-card {
+.tc-header {
   justify-content: space-between;
+  flex-shrink: 0;
 }
 h1 {
   margin: 0;
   font-size: var(--human-text-title);
 }
-p,
-pre {
+p {
   margin: 0;
 }
 small {
@@ -310,9 +271,7 @@ small {
   color: var(--human-warning);
   font-variant-numeric: tabular-nums;
 }
-.tc-btn,
-.tc-primary-btn,
-.tc-danger-btn {
+.tc-btn {
   cursor: pointer;
   font: inherit;
   border-radius: var(--human-radius-control);
@@ -320,16 +279,6 @@ small {
   border: 1px solid var(--human-border);
   background: var(--human-surface-raised);
   color: var(--human-text);
-}
-.tc-primary-btn {
-  background: var(--human-accent-strong);
-  border-color: var(--human-accent-strong);
-  color: var(--human-on-accent);
-}
-.tc-danger-btn {
-  background: var(--human-danger-soft);
-  border-color: var(--human-danger);
-  color: var(--human-danger);
 }
 button:disabled {
   opacity: 0.45;
@@ -342,39 +291,8 @@ button:disabled {
   border: 1px solid var(--human-danger);
   color: var(--human-danger);
 }
-.tc-approvals {
-  border-radius: var(--human-radius-card);
-  padding: var(--human-space-panel);
-  background: var(--human-warning-soft);
-  border: 1px solid var(--human-warning);
-  display: flex;
-  flex-direction: column;
-  gap: var(--human-spacing-2);
-}
-.tc-app-card {
-  border-radius: var(--human-radius-control);
-  padding: var(--human-space-control-y) var(--human-space-control-x);
-  background: var(--human-surface);
-  border: 1px solid var(--human-border);
-}
-.tc-app-info details {
-  margin-top: var(--human-spacing-1);
-}
-.tc-app-info summary {
-  cursor: pointer;
-  color: var(--human-accent);
-  font-size: var(--human-text-xs);
-}
-.tc-app-info pre {
-  margin-top: var(--human-spacing-1);
-  padding: var(--human-space-compact-y) var(--human-space-compact-x);
-  background: var(--human-input);
-  border-radius: var(--human-radius-control);
-  white-space: pre-wrap;
-}
-.tc-mono {
-  font-family: var(--human-font-mono);
-  font-size: var(--human-text-xs);
-  font-variant-numeric: tabular-nums;
+@media (max-width: 850px) {
+  .tc-tabs { order: 1; width: 100%; box-sizing: border-box; }
+  .tc-tab { flex: 1; justify-content: center; }
 }
 </style>

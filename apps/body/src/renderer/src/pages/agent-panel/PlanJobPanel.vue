@@ -124,13 +124,13 @@ onMounted(() => {
   <section class="plan-panel" aria-label="多步 ExecutionPlan 协议调试">
     <div class="plan-redirect-banner">
       <div>
-        <strong>日常工具与插件管理已独立迁至「工具中心」</strong>
+        <strong>日常工具与插件管理已独立迁至「工作中心」</strong>
         <small>
-          视频信息提取、语音合成等工具直调以及插件登记、体检、授权与运行体控制，请前往正式的「工具中心」窗口操作。本页仅保留多步 ExecutionPlan 协议联调。
+          视频信息提取、语音合成等工具直调以及插件登记、体检、授权与运行体控制，请前往正式的「工作中心」窗口操作。本页仅保留多步 ExecutionPlan 协议联调。
         </small>
       </div>
-      <button type="button" class="plan-open-tools" @click="ipc.toolCenter.openCenter()">
-        打开工具中心
+      <button type="button" class="plan-open-tools" @click="ipc.toolCenter.openCenter({ tab: 'toolbox' })">
+        打开工作中心
       </button>
     </div>
 

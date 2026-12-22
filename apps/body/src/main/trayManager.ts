@@ -1,4 +1,3 @@
-import { openQueue } from './services/jobQueue'
 import { openCenter } from './services/toolCenter'
 import { app, Menu, nativeImage, Tray } from 'electron'
 import trayIconPath from '../../resources/tray-capterTemplate@2x.png?asset'
@@ -46,12 +45,8 @@ export const refreshTrayMenu = async () => {
         click: openPetWindow
       },
       {
-        label: '工具中心',
+        label: '工作中心',
         click: () => { void openCenter().catch(error => console.error('[Tools]', error)) }
-      },
-      {
-        label: '后台任务',
-        click: () => { void openQueue().catch(error => console.error('[Queue]', error)) }
       },
       {
         label: getServerMenuLabel(serverState),

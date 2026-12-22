@@ -1,11 +1,10 @@
 <script setup lang="ts">
-import { computed, inject, onMounted, onUnmounted, ref } from 'vue'
+import { computed, inject, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import type { IpcProxy } from '@renderer/plugin/ipc'
 import { groups, group, label, title, resourceStatus, waitReason, historyFilter, mergeQueuePage } from '@shared/jobQueue'
 import { planError } from '@shared/planError'
 import type { Snapshot, Job } from '@shared/jobQueue'
 import {
-  describeRuntimeState,
   formatDurationMs,
   invocationStateLabel,
   principalLabel,
@@ -13,6 +12,11 @@ import {
   type ToolActivitySnapshot,
 } from '@shared/toolCenter'
 
+const emit = defineEmits<{
+  count: [count: number]
+  activity: [snapshot: ToolActivitySnapshot]
+  'open-manage': []
+}>()
 const ipc = inject<IpcProxy>('ipc')!
 const data = ref<Snapshot>()
 const toolActivity = ref<ToolActivitySnapshot>({ invocations: [], approvals: [], runtimes: [] })
@@ -34,7 +38,15 @@ const hasToolActivity = computed(
     recentDirectCalls.value.length > 0,
 )
 const selected = ref('')
-const active = computed(() => data.value?.jobs.find(j => j.jobId === selected.value))
+const focused = ref<Job>()
+const active = computed(() => data.value?.jobs.find(j => j.jobId === selected.value) ?? focused.value)
+const queueRoot = ref<HTMLElement>()
+let target = ''
+function showJob(jobId?: string) {
+  if (jobId) target = jobId
+  schedule()
+}
+defineExpose({ showJob, schedule })
 const sections = computed(() => groups.map((name, i) => ({
   name, items: data.value?.jobs.filter(j => group(j) === i) ?? []
 })))
@@ -106,6 +118,8 @@ const result = ref<{
 }>()
 const time = (t: number) => new Date(t).toLocaleString('zh-CN', {hour12:false})
 function select(id: string) {
+  focused.value = undefined
+  target = ''
   selected.value = id
   result.value = undefined
   feedback.value = ''
@@ -131,10 +145,11 @@ async function refresh(more = false, reset = false) {
       }),
       ipc.toolCenter.request('activity-snapshot').catch(() => ({ success: false as const, data: undefined }))
     ])
-    if (!reply.success) throw Error(reply.msg || '无法查询任务')
     if (activityReply?.success && activityReply.data) {
       toolActivity.value = activityReply.data as ToolActivitySnapshot
+      emit('activity', toolActivity.value)
     }
+    if (!reply.success) throw Error(reply.msg || '无法查询任务')
     const snapshot: Snapshot = reply.data
     const changed = data.value?.history?.version !== snapshot.history?.version
     data.value = mergeQueuePage(reset ? undefined : data.value, snapshot)
@@ -142,7 +157,30 @@ async function refresh(more = false, reset = false) {
       checked.value = checked.value.filter(id => deletable.value.has(id))
       if (more && changed) notice.value = '历史记录有变化，已重新加载第一页。'
     }
-    if (!active.value) select(snapshot.jobs[0]?.jobId || '')
+    emit('count', snapshot.limits.managedCount)
+    if (target && (!pending || data.value.jobs.some(item => item.jobId === target))) {
+      const id = target
+      let job = data.value.jobs.find(item => item.jobId === id)
+      // A fast job may already have completed outside the current history filter.
+      if (!job) {
+        const match = await ipc.jobQueue.snapshot({ filter: { state: 'all', query: id }, offset: 0 })
+        if (closed || target !== id) return
+        if (match.success) job = (match.data as Snapshot).jobs.find(item => item.jobId === id)
+      }
+      if (job) {
+        select(id)
+        if (!data.value.jobs.some(item => item.jobId === id)) focused.value = job
+        await nextTick()
+        const root = queueRoot.value
+        root?.querySelector('.row[aria-pressed=true]')?.scrollIntoView({ block: 'nearest' })
+        root?.querySelector('aside')?.scrollIntoView({ block: 'nearest' })
+      } else {
+        target = ''
+        notice.value = '未找到对应任务，记录可能已清理。'
+      }
+    }
+    if (reset) focused.value = undefined
+    if (!active.value && !target) select(snapshot.jobs[0]?.jobId || '')
     error.value = ''
   } catch (e) {
     error.value = e instanceof Error ? e.message : '无法连接托管后端'
@@ -276,48 +314,12 @@ async function decideToolApproval(id: string, allow: boolean) {
   }
 }
 
-async function controlRuntime(toolId: string, op: 'release' | 'drain' | 'resume' | 'acknowledge', attached = false) {
-  if (busy.value) return
-  if (op === 'acknowledge') {
-    if (!window.confirm(`请先核实「${toolId}」关联的外部进程与写入副作用已完全结束，再解除运行体隔离。确认继续？`)) return
-  }
-  busy.value = true
-  notice.value = ''
-  try {
-    const reply =
-      op === 'resume'
-        ? await ipc.toolCenter.request('runtime-start', { toolId, force: false })
-        : op === 'acknowledge'
-          ? await ipc.toolCenter.request('runtime-acknowledge', { toolId, confirm: true })
-          : await ipc.toolCenter.request('runtime-stop', {
-              toolId,
-              ...(op === 'drain' ? { mode: 'drain' } : {}),
-            })
-    if (!reply.success) throw Error(reply.msg || '运行体操作未完成')
-    notice.value =
-      op === 'resume'
-        ? `已恢复「${toolId}」运行体`
-        : op === 'acknowledge'
-          ? `已解除「${toolId}」运行体隔离`
-          : attached
-            ? `已断开「${toolId}」外部连接`
-            : `已停止并释放「${toolId}」运行体`
-  } catch (e) {
-    notice.value = e instanceof Error ? e.message : '运行体操作失败'
-  } finally {
-    busy.value = false
-    schedule()
-  }
-}
 </script>
 <template>
-  <main class="queue">
+  <section ref="queueRoot" class="queue" aria-label="后台任务">
     <header>
-      <h1>后台任务</h1>
       <small role="status">{{ error ? '连接异常' : online ? '实时更新' : '定时刷新' }}</small>
-      <button type="button" @click="ipc.toolCenter.openCenter()">工具中心</button>
       <button :aria-expanded="filtersOpen" @click="filtersOpen = !filtersOpen">{{ filtered ? '已筛选' : '筛选历史' }}</button>
-      <button :disabled="loading" @click="refresh()">刷新</button>
     </header>
     <p v-if="error" class="warn" role="alert">{{ error }}。请检查桌面托管的后端。{{ data ? '当前显示上次快照。' : '' }}</p>
     <form v-if="filtersOpen" class="strip filters" @submit.prevent="applyFilters()">
@@ -352,23 +354,27 @@ async function controlRuntime(toolId: string, op: 'release' | 'drain' | 'resume'
         </details>
       </section>
 
-      <section v-if="hasToolActivity" class="tool-activity" aria-label="工具直调与驻留运行体">
+      <section v-if="hasToolActivity" class="tool-activity" aria-label="工具调用与审批">
         <div class="tool-act-head">
           <strong>
-            工具活动与驻留运行体
+            工具活动
             · 活动调用 {{ liveDirectCalls.length }}
             · 运行体 {{ toolActivity.runtimes.length }}
           </strong>
-          <button type="button" @click="ipc.toolCenter.openCenter({ tab: 'manage' })">在插件管理中查看</button>
+          <button type="button" @click="emit('open-manage')">在插件管理中查看</button>
         </div>
 
         <div v-if="toolActivity.approvals.length" class="tool-subblock warn">
-          <strong>待确认单次工具审批（{{ toolActivity.approvals.length }}）</strong>
+          <strong>待确认单次工具审批（{{ toolActivity.approvals.length }}）· 60 秒未确认自动拒绝</strong>
           <div v-for="app in toolActivity.approvals" :key="app.id" class="tool-act-row">
             <span>
               <strong>{{ principalLabel(app.caller.principal) }}</strong>
               申请调用 {{ app.toolId }}.{{ app.capability }}
               <small v-if="app.directory">受控目录：{{ app.directory }}</small>
+              <details>
+                <summary>查看本次参数明细</summary>
+                <pre>{{ JSON.stringify(app.params, null, 2) }}</pre>
+              </details>
             </span>
             <div class="tool-act-btns">
               <button type="button" :disabled="busy" @click="decideToolApproval(app.id, true)">允许本次</button>
@@ -401,66 +407,6 @@ async function controlRuntime(toolId: string, op: 'release' | 'drain' | 'resume'
               {{ inv.state === 'waiting' ? '撤回排队' : '停止调用' }}
             </button>
             <small v-else>执行中不可中断</small>
-          </div>
-        </div>
-
-        <div v-if="toolActivity.runtimes.length" class="tool-subblock">
-          <strong>驻留 / 暂停 / 隔离运行体（{{ toolActivity.runtimes.length }}）</strong>
-          <div v-for="rt in toolActivity.runtimes" :key="rt.id" class="tool-act-row">
-            <span>
-              <strong>{{ rt.name || rt.id }}</strong>
-              <small>
-                {{
-                  describeRuntimeState({
-                    enabled: true,
-                    loaded: rt.loaded,
-                    status: rt.status,
-                    fenced: rt.fenced,
-                    paused: rt.paused,
-                    ownership: rt.ownership,
-                    resident: rt.resident,
-                    activeCallCount: rt.calls.length,
-                  }).actualLabel
-                }}
-                <template v-if="rt.owned"> · PID {{ rt.owned.pid }}</template>
-                <template v-else-if="rt.ownership === 'attached'"> · 外部服务连接</template>
-              </small>
-            </span>
-            <div class="tool-act-btns">
-              <button
-                v-if="rt.fenced && rt.id"
-                type="button"
-                class="delete"
-                :disabled="busy"
-                @click="controlRuntime(rt.id, 'acknowledge')"
-              >
-                核实解除隔离
-              </button>
-              <button
-                v-else-if="(rt.paused || rt.status === 'stopped') && rt.id"
-                type="button"
-                :disabled="busy"
-                @click="controlRuntime(rt.id, 'resume')"
-              >
-                恢复运行体
-              </button>
-              <button
-                v-else-if="rt.loaded && rt.calls.length > 0 && rt.id"
-                type="button"
-                :disabled="busy"
-                @click="controlRuntime(rt.id, 'drain', rt.ownership === 'attached')"
-              >
-                排空后停止
-              </button>
-              <button
-                v-else-if="rt.loaded && rt.id"
-                type="button"
-                :disabled="busy"
-                @click="controlRuntime(rt.id, 'release', rt.ownership === 'attached')"
-              >
-                {{ rt.ownership === 'attached' ? '断开连接' : '释放运行体' }}
-              </button>
-            </div>
           </div>
         </div>
 
@@ -497,8 +443,8 @@ async function controlRuntime(toolId: string, op: 'release' | 'drain' | 'resume'
         <button v-if="checked.length" class="delete" :disabled="unavailable" @click="cleanup('checked')">删除已选（{{ checked.length }}）</button>
         <button v-if="total" class="delete" :disabled="unavailable || (filtersOpen && pendingFilters)" @click="cleanup('all')">{{ filtered ? '清理全部匹配' : '清理全部已结束' }}</button>
       </section>
-      <div v-if="!data.jobs.length && filtered" class="empty">没有符合条件的记录。</div>
-      <div v-else-if="!data.jobs.length" class="empty">暂无持久化后台 Job。日常单次工具调用可直接前往「工具中心」一步运行。</div>
+      <div v-if="!data.jobs.length && !focused && filtered" class="empty">没有符合条件的记录。</div>
+      <div v-else-if="!data.jobs.length && !focused" class="empty">暂无任务。可在工具箱中选择工具开始运行。</div>
       <div v-else class="columns">
         <section class="list" aria-label="任务列表">
           <template v-for="section in sections" :key="section.name">
@@ -516,6 +462,7 @@ async function controlRuntime(toolId: string, op: 'release' | 'drain' | 'resume'
           <button v-if="loaded < total" class="more" :disabled="unavailable" @click="refresh(true)">加载更多（{{ loaded }} / {{ total }}）</button>
         </section>
         <aside v-if="active" :key="active.jobId" aria-label="任务详情">
+          <small v-if="focused">当前任务不在已加载的历史列表中</small>
           <small>{{ subtitle(active) }}</small>
           <h2>{{ title(active) }}</h2>
           <div :class="{warn: group(active)!==4 && group(active)!==0}">
@@ -573,14 +520,15 @@ async function controlRuntime(toolId: string, op: 'release' | 'drain' | 'resume'
       </div>
     </template>
     <p v-else-if="loading">正在读取后台任务…</p>
-  </main>
+  </section>
 </template>
 <style scoped>
 .queue {
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  height: 100vh;
+  min-height: 0;
+  flex: 1;
   overflow-y: auto;
   padding: var(--human-space-page);
   background: var(--human-bg);
@@ -590,7 +538,8 @@ async function controlRuntime(toolId: string, op: 'release' | 'drain' | 'resume'
 }
 header, footer, .strip, .row { display: flex; align-items: center; gap: var(--human-spacing-3); }
 header, .strip { margin-bottom: var(--human-spacing-4); }
-h1 { margin: 0 auto 0 0; font-size: var(--human-text-title); }
+header small { margin-right: auto; }
+pre { white-space: pre-wrap; font-family: var(--human-font-mono); font-size: var(--human-text-xs); }
 h2 { margin: var(--human-spacing-2) 0 var(--human-spacing-4); font-size: var(--human-text-xl); }
 h3 { margin: var(--human-spacing-4) 0 var(--human-spacing-2); font-size: var(--human-text-sm); }
 .list h3:first-child { margin-top: 0; }

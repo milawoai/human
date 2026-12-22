@@ -148,7 +148,7 @@ export class ProcessBackendPorts implements BackendPorts {
 
   async requestToolsCenter(action: string, value?: unknown) {
     const record = this.records.get('node')
-    if (!record || !isRunning(record)) throw Error('工具中心需要本次桌面启动托管的后端')
+    if (!record || !isRunning(record)) throw Error('工作中心需要本次桌面启动托管的后端')
     const identity = await this.probeClient.identity('node', AbortSignal.timeout(1500))
     if (identity.instanceId !== record.instanceId) throw Error('后端实例已更换，请刷新重试')
     const baseUrl = this.probeClient.url('node')
@@ -161,7 +161,7 @@ export class ProcessBackendPorts implements BackendPorts {
         redirect: 'error',
         signal: AbortSignal.timeout(timeoutMs),
       })
-      if (!response.ok) throw Error(`无法访问工具中心接口（HTTP ${response.status}）`)
+      if (!response.ok) throw Error(`无法访问工作中心接口（HTTP ${response.status}）`)
       return response.json()
     }
     const assertUuid = (id: unknown, label = '调用编号') => {
@@ -312,7 +312,7 @@ export class ProcessBackendPorts implements BackendPorts {
         }
       }
       default:
-        throw Error('工具中心操作无效')
+        throw Error('工作中心操作无效')
     }
   }
 

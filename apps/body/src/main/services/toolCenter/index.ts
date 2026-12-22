@@ -11,11 +11,13 @@ import { projectRoot } from '../backend-lifecycle/runtime-resolver'
 
 let panel: BrowserWindow | undefined
 let replayStatus: (() => void) | undefined
-let currentTab: 'toolbox' | 'manage' = 'toolbox'
+let currentTab: 'toolbox' | 'queue' | 'manage' = 'toolbox'
 
 function observe(send: (online: boolean) => void) {
   const socket = io(getNeuralTarget(), { transports: ['websocket'], forceNew: true })
   const topics = [
+    TOPIC.MOTOR_JOB_CHANGED,
+    TOPIC.MOTOR_JOB_SETTLED,
     TOPIC.MOTOR_JOB_QUEUE_CHANGED,
     'motor.tool.started',
     'motor.tool.completed',
@@ -49,8 +51,8 @@ function observe(send: (online: boolean) => void) {
   }
 }
 
-export async function openCenter(options?: { tab?: 'toolbox' | 'manage' }) {
-  if (options?.tab === 'toolbox' || options?.tab === 'manage') {
+export async function openCenter(options?: { tab?: 'toolbox' | 'queue' | 'manage' }) {
+  if (options?.tab === 'toolbox' || options?.tab === 'queue' || options?.tab === 'manage') {
     currentTab = options.tab
   }
   if (panel && !panel.isDestroyed()) {
@@ -61,8 +63,9 @@ export async function openCenter(options?: { tab?: 'toolbox' | 'manage' }) {
     replayStatus?.()
     return { opened: true, tab: currentTab }
   }
+  currentTab = options?.tab ?? 'toolbox'
   const window = new BrowserWindow({
-    title: 'Human · 工具中心',
+    title: 'Human · 工作中心',
     width: 1160,
     height: 820,
     minWidth: 680,
@@ -76,15 +79,19 @@ export async function openCenter(options?: { tab?: 'toolbox' | 'manage' }) {
   const replay = () => {
     if (!window.isDestroyed()) {
       window.webContents.send('tools:refresh', subscribed)
-      window.webContents.send('tools:tab', currentTab)
+      window.webContents.send('queue:refresh', subscribed)
     }
   }
   const update = (online: boolean) => {
     subscribed = online
-    if (!window.isDestroyed()) window.webContents.send('tools:refresh', subscribed)
+    replay()
   }
   replayStatus = replay
-  window.webContents.ipc.on('tools:ready', replay)
+  window.webContents.ipc.on('tools:ready', () => {
+    replay()
+    window.webContents.send('tools:tab', currentTab)
+  })
+  window.webContents.ipc.on('queue:ready', replay)
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   let stop = observe(update)
   const unsubscribe = onNeuralTargetChanged(() => {

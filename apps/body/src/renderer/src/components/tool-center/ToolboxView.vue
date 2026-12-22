@@ -24,6 +24,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'open-manage'): void
   (e: 'activity-changed'): void
+  (e: 'show-job', id: string): void
 }>()
 
 const ipc = inject<IpcProxy>('ipc')!
@@ -341,6 +342,7 @@ async function runTool(background = false) {
     }
     if (background) {
       backgroundJobId.value = String(reply.data.jobId)
+      emit('show-job', backgroundJobId.value)
       emit('activity-changed')
       return
     }
@@ -391,6 +393,7 @@ function runInBackground() {
   if (!current.jobId) return
   clearPoll()
   backgroundJobId.value = current.jobId
+  emit('show-job', current.jobId)
   activeInvocation.value = null
   emit('activity-changed')
 }
@@ -765,7 +768,7 @@ function copyAllOutputs() {
             转入后台运行
           </button>
 
-          <button v-if="isRunningInvocation" type="button" class="tb-secondary-btn" @click="ipc.jobQueue.openQueue()">
+          <button v-if="isRunningInvocation && activeInvocation?.jobId" type="button" class="tb-secondary-btn" @click="emit('show-job', activeInvocation.jobId)">
             在后台任务中查看
           </button>
           <small v-if="!validation.ok && partitioned.allFields.length" class="tb-hint-muted">
@@ -779,7 +782,7 @@ function copyAllOutputs() {
           <strong>已转入后台任务队列</strong>
           <small>任务编号：<code class="tb-mono">{{ backgroundJobId }}</code></small>
         </div>
-        <button type="button" class="tb-secondary-btn" @click="ipc.jobQueue.openQueue()">
+        <button type="button" class="tb-secondary-btn" @click="emit('show-job', backgroundJobId)">
           在后台任务中查看进度
         </button>
       </div>
@@ -796,7 +799,7 @@ function copyAllOutputs() {
           该工具已开始执行，底层引擎不支持中途强制打断，请等待本次运行完成。
         </small>
         <small v-else-if="isRunningInvocation">
-          你也可以直接前往「后台任务」窗口统一查看或干预当前活动调用。
+          可在「后台任务」中查看进度或停止本次运行。
         </small>
       </div>
 

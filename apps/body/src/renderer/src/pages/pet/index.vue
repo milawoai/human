@@ -824,8 +824,7 @@ onMounted(() => {
       @click.stop
       @contextmenu.prevent
     >
-      <Button size="small" severity="secondary" @click="closeContextMenu(); ipc.toolCenter.openCenter()">工具中心</Button>
-      <Button size="small" severity="secondary" @click="closeContextMenu(); ipc.jobQueue.openQueue()">后台任务</Button>
+      <Button size="small" severity="secondary" @click="closeContextMenu(); ipc.toolCenter.openCenter()">工作中心</Button>
       <!-- Tools 子菜单 -->
       <div class="menu-item-with-submenu">
         <Button
