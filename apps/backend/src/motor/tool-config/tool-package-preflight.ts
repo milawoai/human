@@ -23,7 +23,8 @@ function binaryAsset(file: string) {
   } finally { fs.closeSync(fd); }
 }
 
-export function preflight(dir: string, id: string, name?: string, development = false) {
+export function preflight(dir: string, id: string, name?: string, development = false,
+  sourceTree = development || fs.lstatSync(dir).isSymbolicLink()) {
   assertToolId(id);
   let remaining = 64 * 1024 * 1024;
   function scan(folder: string) {
@@ -31,13 +32,13 @@ export function preflight(dir: string, id: string, name?: string, development = 
       const file = path.join(folder, item.name);
       if (item.isSymbolicLink()) throw Error('PATH_ESCAPE');
       if (item.isDirectory()) {
-        if (development && ['.venv', 'node_modules', '__pycache__'].includes(item.name)) continue;
+        if (sourceTree && ['.venv', 'node_modules', '__pycache__'].includes(item.name)) continue;
         if (item.name !== '.git') scan(file);
         continue;
       }
       if (!item.isFile()) throw Error('INVALID_FILE');
-      if (development && (remaining -= fs.statSync(file).size) < 0) throw Error('INVALID_PACKAGE');
-      if (development && binaryAsset(file)) continue;
+      if (sourceTree && (remaining -= fs.statSync(file).size) < 0) throw Error('INVALID_PACKAGE');
+      if (sourceTree && binaryAsset(file)) continue;
       const content = fs.readFileSync(file, 'utf8');
       if (
         /-----BEGIN .*PRIVATE KEY-----|sk-[\w-]{16,}|(?:api[_-]?key|password|token|secret)["']?\s*[:=]\s*["'](?!\$\{)[^"']+["']/i.test(

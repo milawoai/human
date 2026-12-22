@@ -194,7 +194,7 @@ export class ToolManagementController {
           : code === 'ATTACHED_ONLY' ? '外部附着服务不支持强制重启，仅可断开连接'
           : code === 'TOOL_CONFIG_CHANGED' ? '目录、入口或声明变化，或确认已过期，请重新预览授权'
           : code === 'DEVELOPMENT_RESTART_REQUIRED' ? '旧代码仍在缓存，请先重载开发包'
-          : code === 'PATH_ESCAPE' ? '路径超出包目录。开发包请单独选择真实源码目录授权'
+          : code === 'PATH_ESCAPE' ? '插件内部路径越界，请检查入口文件、配置及包内软链接'
           : code === 'TOOL_BUSY' ? '工具仍被占用，请稍后重试' : '工具状态更新失败',
       };
     }

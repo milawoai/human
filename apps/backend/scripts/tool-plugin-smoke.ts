@@ -36,7 +36,7 @@ async function verifyStandaloneMotor(home: string) {
   }
 }
 
-async function smoke() {
+async function smoke(linked: boolean) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'plugin-'));
   const root = path.join(base, 'plugins/node_modules'),
     toolsDir = path.join(base, 'tools');
@@ -52,8 +52,30 @@ async function smoke() {
     assert.equal(resolver.resolveEntry('typescript', { origin: 'installed' }), null);
     assert.throws(() => resolver.resolveEntry('../foo'));
     assert.throws(() => resolver.resolvePackageFile(packageName, '../foo'));
-    fs.symlinkSync(base, path.join(root, 'escape'));
-    assert.throws(() => resolver.resolveEntry('escape', { origin: 'installed' }), /PATH_ESCAPE/);
+    if (linked) {
+      // Exercise registration, doctor, execution and CLI below through an npm-link style package.
+      const source = path.join(base, 'workspace');
+      fs.renameSync(pkg, source);
+      fs.symlinkSync(source, pkg, 'dir');
+      const installed = { origin: 'installed' as const, id: toolId };
+      assert.equal(resolver.resolveEntry(packageName, installed), fs.realpathSync(path.join(source, 'index.cjs')));
+      const next = path.join(base, 'rebuilt');
+      fs.cpSync(source, next, { recursive: true });
+      fs.unlinkSync(pkg);
+      fs.symlinkSync(next, pkg, 'dir');
+      assert.equal(resolver.packageDir(packageName, installed), fs.realpathSync(next));
+      fs.symlinkSync(next, path.join(root, 'wrong-name'), 'dir');
+      assert.throws(() => resolver.resolveEntry('wrong-name', installed), /INVALID_PACKAGE/);
+      assert.throws(() => resolver.resolveEntry(packageName, {...installed, id:'wrong-id'}), /INVALID_CONFIG/);
+      fs.mkdirSync(path.join(next, '.venv'));
+      fs.symlinkSync(process.execPath, path.join(next, '.venv/python'));
+      const entry = path.join(next, 'index.cjs');
+      fs.renameSync(entry, entry + '.saved');
+      fs.symlinkSync(__filename, entry);
+      assert.throws(() => resolver.resolveEntry(packageName, installed), /PATH_ESCAPE/);
+      fs.unlinkSync(entry);
+      fs.renameSync(entry + '.saved', entry);
+    }
     fs.symlinkSync(__filename, path.join(pkg, 'outside'));
     assert.throws(() => resolver.resolvePackageFile(packageName, 'outside'), /PATH_ESCAPE/);
     fs.unlinkSync(path.join(pkg, 'outside'));
@@ -236,12 +258,12 @@ async function smoke() {
       assert.equal(await run(action, toolId), 0, action);
     assert.deepEqual(svc.loadIndexStrict().tools, []);
     await verifyStandaloneMotor(path.join(base, 'motor-home'));
-    console.log('tool-plugin-smoke PASS', check.detectedVersion);
+    console.log('tool-plugin-smoke PASS', linked ? 'linked' : 'installed', check.detectedVersion);
   } finally {
     fs.rmSync(base, { recursive: true, force: true });
   }
 }
-smoke().catch((e) => {
+smoke(false).then(() => smoke(true)).catch((e) => {
   console.error(e);
   process.exitCode = 1;
 });

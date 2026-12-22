@@ -25,7 +25,7 @@ export function defaultPluginRoots(): string[] {
 
 import { sourceIdentity, type DevelopmentSource } from './development-source';
 import { isDeepStrictEqual } from 'node:util';
-type Options = { development?: DevelopmentSource; origin?: import('./tool-descriptor').ToolOrigin };
+type Options = { id?: string; development?: DevelopmentSource; origin?: import('./tool-descriptor').ToolOrigin };
 export function isValidPackageSpecifier(name: string) {
   return (
     typeof name === 'string' &&
@@ -71,9 +71,34 @@ export class PluginResolver {
     }
     for (const root of this.roots) {
       const dir = path.join(root, name);
-      if (fs.existsSync(dir)) return assertWithinDir(root, dir);
+      if (!fs.existsSync(dir)) continue;
+      if (options.origin !== 'installed' || !fs.lstatSync(dir).isSymbolicLink())
+        return assertWithinDir(root, dir);
+
+      // npm link: only the named package itself may point outside the installation tree.
+      assertWithinDir(root, path.dirname(dir));
+      const source = fs.realpathSync(dir);
+      const read = (file: string) => {
+        const target = path.join(source, file);
+        if (!fs.existsSync(target)) throw Error(file === 'package.json' ? 'INVALID_PACKAGE' : 'INVALID_CONFIG');
+        return JSON.parse(fs.readFileSync(assertWithinDir(source, target), 'utf8'));
+      };
+      if (read('package.json').name !== name) throw Error('INVALID_PACKAGE');
+      if (options.id !== undefined) {
+        if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(options.id)) throw Error('INVALID_TOOL_ID');
+        const config = read('config/' + options.id + '.json');
+        if (config.id !== options.id || config.providerModule !== name) throw Error('INVALID_CONFIG');
+      }
+      return source;
     }
     return null;
+  }
+  isLinkedPackage(name: string, dir: string) {
+    return this.roots.some(root => {
+      const candidate = path.join(root, name);
+      return fs.existsSync(candidate) && fs.lstatSync(candidate).isSymbolicLink() &&
+        fs.realpathSync(candidate) === dir;
+    });
   }
   resolveEntry(name: string, options: Options = {}) {
     const dir = this.packageDir(name, options);

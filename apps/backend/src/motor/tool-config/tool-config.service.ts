@@ -188,7 +188,7 @@ export class ToolConfigService {
     try {
       // 经 PluginResolver 解析入口（宿主 node_modules → 插件根目录 ~/.ai_secretary/plugins），
       // 使工程外安装的插件包可被加载
-      const mod = await this.resolver.importModule(moduleName, { origin, development });
+      const mod = await this.resolver.importModule(moduleName, { id: toolId, origin, development });
       // namespace 保留原生形态（见 PluginResolver.importModule 约定）：
       // - 显式指定导出名：优先具名导出，回退 default 上的同名属性
       // - 未指定：优先具名 create 工厂，回退 default（CJS 的 module.exports 即在此）
@@ -397,7 +397,8 @@ export class ToolConfigService {
         throw Error('TOOL_ALREADY_REGISTERED');
       const dir = this.resolver.packageDir(packageName, { origin });
       if (!dir) throw Error('PACKAGE_NOT_FOUND');
-      const config = preflight(dir, toolId, packageName);
+      const config = preflight(dir, toolId, packageName, false,
+        origin === 'installed' && this.resolver.isLinkedPackage(packageName, dir));
       return this.persist(index, { ...config, origin }, false, true);
     });
   }
@@ -1087,7 +1088,8 @@ export class ToolConfigService {
       const origin = current?.origin ?? 'bundled';
       const dir = this.resolver.packageDir(moduleName, { origin });
       if (!dir) return { success: false, error: { code: 'PACKAGE_NOT_FOUND', message: moduleName } };
-      const config = preflight(dir, toolId, moduleName);
+      const config = preflight(dir, toolId, moduleName, false,
+        origin === 'installed' && this.resolver.isLinkedPackage(moduleName, dir));
       const enabled = existing?.enabled ?? false;
       this.persist(index, { ...config, origin }, enabled, !existing);
       return {

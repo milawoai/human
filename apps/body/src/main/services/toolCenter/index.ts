@@ -165,8 +165,7 @@ export async function pickPluginPackage() {
   if (result.canceled || !result.filePaths[0]) return { canceled: true }
   const dir = realpathSync.native(result.filePaths[0])
   const inside = (root: string) => existsSync(root) && dir.startsWith(realpathSync.native(root) + sep)
-  const isBundled = Boolean(repoToolsRoot && inside(repoToolsRoot))
-  if (!isBundled && !inside(installedRoot)) throw Error('请选择已落位到插件目录的包')
+
   const readManifest = (path: string) => {
     const file = realpathSync.native(path)
     if (!file.startsWith(dir + sep)) throw Error('插件清单路径超出所选包')
@@ -185,6 +184,14 @@ export async function pickPluginPackage() {
   if (typeof pkg.name !== 'string' || !pkg.name.trim()) {
     throw Error('package.json 缺少有效的包名称（name）')
   }
+  // Native pickers may return the real target rather than the selected symlink.
+  const name = pkg.name.trim()
+  if (name.includes('..') || !/^(?:@[a-z0-9][a-z0-9._-]{0,127}\/)?[a-z0-9][a-z0-9._-]{0,127}$/.test(name))
+    throw Error('插件包名无效')
+  const installed = join(installedRoot, name)
+  const isInstalled = existsSync(installed) && realpathSync.native(installed) === dir
+  const isBundled = !isInstalled && Boolean(repoToolsRoot && inside(repoToolsRoot))
+  if (!isInstalled && !isBundled) throw Error('请先安装或链接此包，未安装的源码可选择本地开发包')
   const configs = readdirSync(configDir).filter(name => name.endsWith('.json'))
   if (!configs.length) throw Error('config/ 目录下未找到工具配置 JSON 文件')
   const cfg = readManifest(join(configDir, configs[0])) as {
