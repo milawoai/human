@@ -890,6 +890,10 @@ async function verifyPluginManagement(
     assert.equal((await register({...pkg, origin:'development'})).body.success, false);
     const preview = async () => (await dev('development/preview', {root})).body.data.token;
     const accept = async (token:string) => (await dev('development/register', {token})).body;
+    fs.writeFileSync(root + '/sample.wasm', Buffer.from('\0asm token="binary fixture"'));
+    fs.writeFileSync(root + '/sample.txt', 'token="literal"');
+    assert.equal((await dev('development/preview',{root})).body.code,'TOOL_UPDATE_FAILED');
+    fs.unlinkSync(root + '/sample.txt');
     const stale = await preview();
     fs.writeFileSync(root + '/index.js', script + ';');
     assert.equal((await accept(stale)).code,'TOOL_CONFIG_CHANGED');
@@ -899,7 +903,46 @@ async function verifyPluginManagement(
     assert.equal((await accept(await preview())).code,'TOOL_ALREADY_REGISTERED');
     assert.equal((await dev('demo/enable',{})).body.success,true);
     assert.equal(registry.loaded('demo'),false);
-    assert.equal((await dev('demo/development/reload',{confirm:true})).body.data.restartRequired,true);
+    const demo = () => config.loadToolConfig('tools/demo.json')!.development!;
+    const originalSource = demo();
+    const demoInstance = registry.get('demo')!;
+    const ledger = executor.invocations;
+    const activeFor = ledger.activeFor.bind(ledger);
+    try {
+      ledger.activeFor = key => key === 'demo' ? [{ state:'running', cancellable:false } as any] : activeFor(key);
+      const draining = config.changeDevelopment('demo', true, motor, 100);
+      assert(executor.draining.has('demo'));
+      assert.equal(config.loadIndexStrict().tools.find(t => t.id === 'demo')?.enabled,true);
+      config.registerPackageTool({toolId:id,...pkg, origin:'installed'});
+      await assert.rejects(draining,/TOOL_BUSY/);
+      assert.equal(registry.get('demo'),demoInstance);
+      assert(!executor.revokedInstances.has(demoInstance));
+      assert(!executor.draining.has('demo'));
+      assert.equal(config.loadIndexStrict().tools.find(t => t.id === 'demo')?.enabled,true);
+      config.unregisterTool(id);
+    } finally { ledger.activeFor = activeFor; }
+    for (const body of [{}, {version:'1', grants:[{capability:'read',user:'allow',agent:'deny',automation:'deny'}]}]) {
+      const residual = registry.get('demo')!;
+      executor.revokedInstances.add(residual);
+      config.setToolEnabled('demo',false);
+      assert.equal((await dev('demo/enable',body)).body.success,true);
+      assert.notEqual(registry.get('demo'),residual);
+    }
+    const manifest = fs.readFileSync(root + '/package.json','utf8');
+    fs.appendFileSync(root + '/package.json',' ');
+    const reload = () => dev('demo/development/reload',{confirm:true});
+    assert.equal((await reload()).body.code,'TOOL_CONFIG_CHANGED');
+    assert(registry.has('demo'));
+    fs.writeFileSync(root + '/package.json',manifest);
+    fs.appendFileSync(root + '/index.js','// rebuilt');
+    assert.equal((await dev('demo/doctor',{})).body.success,false);
+    assert.equal((await reload()).body.data.restartRequired,true);
+    assert.notEqual(demo().digest,originalSource.digest);
+    assert.notEqual(demo().registration,originalSource.registration);
+    assert.equal((await dev('demo/doctor',{})).body.success,true);
+    assert(!registry.has('demo'));
+    assert.equal((await dev('development/register',{token:await preview(),replace:true})).body.success,true);
+    assert(!fs.readdirSync(config.getToolsDir()).some(f=>f.startsWith('demo-') && f.endsWith('.backup.json')));
     fs.renameSync(root,root + '-old');
     fs.cpSync(root + '-old',root,{recursive:true});
     assert.equal((await dev('demo/doctor',{})).body.success,false);

@@ -205,7 +205,7 @@ export async function requestToolsCenter(action: string, value?: unknown) {
       type: 'warning', buttons: ['取消', reload ? '停用并重启后端' : '撤销授权'], cancelId: 0, defaultId: 0,
       message: reload ? '确认重启整个托管后端？' : '撤销本地源码授权？',
       detail: String(value) + (reload
-        ? ' 将停用，其他窗口会短暂断开。重启后请重新启用。入口或声明已变化时请重新登记。'
+        ? ' 将停用，其他窗口会短暂断开。重启后请重新启用。仅重新编译入口文件可直接重载。目录、入口路径或声明变化需重新登记。'
         : ' 将停止接收新调用并移除登记，保留源码、软链接及历史记录。'),
     })
     if (answer.response !== 1) return { success: false, msg: '已取消' }

@@ -51,7 +51,10 @@ export class PluginResolver {
           !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(expected.id)) throw Error('INVALID_PACKAGE');
       const root = fs.realpathSync(expected.root);
       const entry = this.entryIn(root);
-      if (!entry || !isDeepStrictEqual(sourceIdentity(root, expected.id, name, entry), expected))
+      if (!entry) throw Error('TOOL_CONFIG_CHANGED');
+      const { declarationDigest, ...identity } = sourceIdentity(root, expected.id, name, entry);
+      const { declarationDigest: saved, ...previous } = expected;
+      if ((saved !== undefined && saved !== declarationDigest) || !isDeepStrictEqual(identity, previous))
         throw Error('TOOL_CONFIG_CHANGED');
       if (loadedDevelopment.has(entry) && loadedDevelopment.get(entry) !== registration)
         throw Error('DEVELOPMENT_RESTART_REQUIRED');

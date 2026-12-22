@@ -12,6 +12,17 @@ import type { ToolConfig } from './tool-config.types';
 export function assertToolId(id: string) {
   if (typeof id !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(id)) throw Error('INVALID_TOOL_ID');
 }
+// Only treat recognized binary assets as opaque. Never skip source or manifests by NUL alone.
+function binaryAsset(file: string) {
+  if (!/\.(wasm|png|jpe?g|gif|webp|wav|mp3|ogg|flac|mp4|woff2?)$/i.test(file)) return false;
+  const fd = fs.openSync(file, 'r');
+  try {
+    const head = Buffer.alloc(4096);
+    const n = fs.readSync(fd, head, 0, head.length, 0);
+    return head.subarray(0, n).includes(0);
+  } finally { fs.closeSync(fd); }
+}
+
 export function preflight(dir: string, id: string, name?: string, development = false) {
   assertToolId(id);
   let remaining = 64 * 1024 * 1024;
@@ -26,6 +37,7 @@ export function preflight(dir: string, id: string, name?: string, development = 
       }
       if (!item.isFile()) throw Error('INVALID_FILE');
       if (development && (remaining -= fs.statSync(file).size) < 0) throw Error('INVALID_PACKAGE');
+      if (development && binaryAsset(file)) continue;
       const content = fs.readFileSync(file, 'utf8');
       if (
         /-----BEGIN .*PRIVATE KEY-----|sk-[\w-]{16,}|(?:api[_-]?key|password|token|secret)["']?\s*[:=]\s*["'](?!\$\{)[^"']+["']/i.test(

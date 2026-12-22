@@ -452,8 +452,10 @@ export class ToolConfigService {
       if (old) {
         if (runner.isToolRegistered(source.id)) await runner.unloadSingleTool(source.id);
         if (this.inspectDevelopment(preview.root).snapshot !== preview.snapshot) throw Error('TOOL_CONFIG_CHANGED');
-        this.atomic(path.join(this.toolsDir, source.id + '-' + randomUUID() + '.backup.json'),
-          { item: old.item, config: old.config });
+        if (old.config.origin !== 'development') {
+          this.atomic(path.join(this.toolsDir, source.id + '-' + randomUUID() + '.backup.json'),
+            { item: old.item, config: old.config });
+        }
         old.item.enabled = false;
         this.commit(index);
       }
@@ -462,41 +464,70 @@ export class ToolConfigService {
     } finally { release(); }
   }
 
-  async changeDevelopment(id: string, revoke: boolean, runner: MotorToolRunnerService) {
-    const release = this.acquireLock(0);
+  private reloadSource(config: ToolConfig) {
+    const previous = config.development!;
+    const { source } = this.inspectDevelopment(previous.root);
+    // Legacy registrations can only acquire a split digest while all original bytes still match.
+    if (source.id !== config.id || source.name !== config.providerModule ||
+        source.dev !== previous.dev || source.ino !== previous.ino || source.entry !== previous.entry ||
+        (previous.declarationDigest === undefined
+          ? source.digest !== previous.digest
+          : source.declarationDigest !== previous.declarationDigest)) {
+      throw Error('TOOL_CONFIG_CHANGED');
+    }
+    return { ...source, registration: source.digest === previous.digest ? previous.registration : randomUUID() };
+  }
+
+  async changeDevelopment(id: string, revoke: boolean, runner: MotorToolRunnerService, timeoutMs = 30000) {
+    const before = this.detail(this.loadIndexStrict(), id);
+    const { config } = before;
+    if (config.origin !== 'development' || !config.development) throw Error('INVALID_ORIGIN');
+    this.assertRemovable(id, config);
+    const executor = runner.getExecutor();
+    if (executor.draining.has(id)) throw Error('TOOL_BUSY');
+    const snapshot = JSON.stringify(before);
+    const current = (index: ToolIndex) => {
+      const detail = this.detail(index, id);
+      if (JSON.stringify(detail) !== snapshot) throw Error('TOOL_CONFIG_CHANGED');
+      return detail;
+    };
+
+    // Only close admission for this tool. Timeout leaves the live instance and disk untouched.
+    executor.draining.add(id);
     try {
-      const index = this.loadIndexStrict();
-      const { item, config, file } = this.detail(index, id);
-      if (config.origin !== 'development' || !config.development) throw Error('INVALID_ORIGIN');
-      this.assertRemovable(id, config);
-      const executor = runner.getExecutor();
-      if (executor.draining.has(id)) throw Error('TOOL_BUSY');
-      item.enabled = false;
-      this.commit(index);
-      // Keep admission closed after a timeout until a subsequent unload or host restart.
-      const instance = runner.getRegistry().get(id);
-      if (instance) executor.revokedInstances.add(instance);
-      executor.draining.add(id);
-      try {
-        const ledger = executor.invocations;
-        for (const call of ledger.activeFor(id))
-          if (call.state === 'waiting' && call.cancellable) ledger.cancel(call.invocationId);
-        const until = Date.now() + 30000;
-        while (ledger.activeFor(id).length) {
-          if (Date.now() >= until) throw Error('TOOL_BUSY');
-          await new Promise(resolve => setTimeout(resolve, 50));
-        }
-      } finally { executor.draining.delete(id); }
-      if (runner.isToolRegistered(id)) await runner.unloadSingleTool(id);
-      if (revoke) this.removeDetail(index, item, file);
-      else {
-        try { this.resolver.packageDir(config.providerModule!, config); }
-        catch (error) {
-          if (!(error instanceof Error) || error.message !== 'DEVELOPMENT_RESTART_REQUIRED') throw error;
-        }
+      const ledger = executor.invocations;
+      for (const call of ledger.activeFor(id))
+        if (call.state === 'waiting' && call.cancellable) ledger.cancel(call.invocationId);
+      const until = Date.now() + timeoutMs;
+      while (ledger.activeFor(id).length) {
+        if (Date.now() >= until) throw Error('TOOL_BUSY');
+        await new Promise(resolve => setTimeout(resolve, 50));
       }
-      return { id, enabled: false, revoked: revoke, restartRequired: !revoke };
-    } finally { release(); }
+    } finally { executor.draining.delete(id); }
+
+    current(this.loadIndexStrict());
+    const development = revoke ? undefined : this.reloadSource(config);
+    const registered = runner.isToolRegistered(id);
+    // unloadSingleTool synchronously takes over the per-tool gate before its first await.
+    if (registered) await runner.unloadSingleTool(id);
+    try {
+      if (development) {
+        const verified = this.reloadSource(config);
+        if (verified.digest !== development.digest) throw Error('TOOL_CONFIG_CHANGED');
+      }
+      this.write(index => {
+        const { item, file } = current(index);
+        if (revoke) this.removeDetail(index, item, file);
+        else this.persist(index, { ...config, development }, false);
+      });
+    } catch (error) {
+      const latest = this.loadIndexStrict();
+      if (registered && latest.tools.some(t => t.id === id && t.enabled) &&
+          JSON.stringify(this.detail(latest, id)) === snapshot && !runner.isToolRegistered(id))
+        await runner.loadSingleTool(id);
+      throw error;
+    }
+    return { id, enabled: false, revoked: revoke, restartRequired: !revoke };
   }
 
   // Project only management fields; never expose provider configuration or credentials.
@@ -586,6 +617,7 @@ export class ToolConfigService {
 
   async manageTool(id: string, action: 'enable' | 'disable' | 'remove', runner: MotorToolRunnerService, authorization?: {version?: unknown; grants?: unknown}) {
     // Never hold the cross-process lock while waiting on a dependency process.
+    if (runner.getExecutor().draining.has(id)) throw Error('TOOL_BUSY');
     const before = this.detail(this.loadIndexStrict(), id);
     const snapshot = JSON.stringify(before);
     if (action === 'enable') {
@@ -595,6 +627,10 @@ export class ToolConfigService {
       );
       const failure = dependencyFailure(checks);
       if (failure) throw Error(failure);
+      if (!before.item.enabled && runner.isToolRegistered(id)) {
+        if (JSON.stringify(this.detail(this.loadIndexStrict(), id)) !== snapshot) throw Error('TOOL_CONFIG_CHANGED');
+        await runner.unloadSingleTool(id);
+      }
     }
     // Fail fast on contention: another HTTP request may need this event loop to release the lock.
     const release = this.acquireLock(0);

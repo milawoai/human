@@ -667,7 +667,7 @@ const allConflictCallsCancellable = computed(
           <p>{{ preview.root }} / {{ preview.entry }}</p>
           <p>启用后将以本机权限运行源码及其依赖。只信任你审核过的目录。确认有效期为两分钟。</p>
           <button type="button" class="pm-primary-btn" :disabled="busy" @click="development('register')">
-            {{ preview.conflict ? '备份并替换同名登记，保持禁用' : '信任此目录并登记，保持禁用' }}
+            {{ preview.conflict ? '替换同名登记，保持禁用' : '信任此目录并登记，保持禁用' }}
           </button>
           <button type="button" class="pm-secondary-btn" @click="preview = undefined">取消</button>
         </section>
