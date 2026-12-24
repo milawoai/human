@@ -1,3 +1,4 @@
+import { validateService, serviceResources } from './tool-service';
 /**
  * ToolConfigService — 工具配置服务
  *
@@ -747,10 +748,12 @@ export class ToolConfigService {
   }
 
   private describe(config: ToolConfig): ToolDescriptor {
+    validateService(config);
     const capabilities: ToolCapability[] = config.capabilities.map((cap) => ({
       name: cap.name,
       description: cap.description,
-      resources: cap.resources,
+      service: cap.service,
+      resources: serviceResources(config, cap.resources),
       audience: cap.audience, risk: cap.risk, pathFields: cap.pathFields,
       job: cap.job,
       parametersSchema: cap.parameters as Record<string, unknown>,
@@ -798,6 +801,7 @@ export class ToolConfigService {
     if (config.idleTtlMs !== undefined && (!Number.isSafeInteger(config.idleTtlMs) ||
         config.idleTtlMs < 0 || config.idleTtlMs > 2147483647)) throw Error('INVALID_CONFIG');
     return {
+      service: config.service,
       idleTtlMs: config.idleTtlMs, keepAlive: config.keepAlive === true,
       id: config.id,
       name: config.name,

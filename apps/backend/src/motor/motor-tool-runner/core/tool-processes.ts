@@ -141,6 +141,53 @@ export class ToolProcesses {
     this.pool?.installFence('runtime:' + id, 'instance:' + id, label);
   }
 
+  /** Only for a host-spawned detached group leader. Close alone cannot prove group exit. */
+  trackManaged(tool: string, child: ChildProcess) {
+    const identity = child.pid && this.identify(child.pid);
+    const fail = () => {
+      this.fence(tool, '受管进程登记失败');
+      throw Error('SERVICE_IDENTITY_UNKNOWN');
+    };
+    if (!identity || identity.pid !== child.pid || identity.pgid !== identity.pid || identity.pid <= 1) {
+      return fail();
+    }
+    const row = { ...identity, host: runtimeIdentity.instanceId, tool };
+    const values = [this.scope, tool, row.host, row.pid, row.pgid, row.startTime];
+    const where = 'scope=? AND tool=? AND host=? AND pid=? AND pgid=? AND startTime=?';
+    try {
+      this.db.prepare('INSERT INTO tool_runtime_processes VALUES (?,?,?,?,?,?)').run(...values);
+    } catch {
+      return fail();
+    }
+    let released = false;
+    return {
+      signal: (signal: 'SIGTERM' | 'SIGKILL') => {
+        if (released || child.exitCode !== null || child.signalCode !== null) return false;
+        try {
+          if (this.db.prepare('SELECT 1 FROM tool_runtime_processes WHERE ' + where).get(...values)
+            && this.matches(row) && process.kill(-row.pgid, signal)) return true;
+        } catch {
+          // Lost identity or permission is never evidence of termination.
+        }
+        this.fence(tool, '受管进程身份或信号发送失败');
+        return false;
+      },
+      confirmGone: () => {
+        if (released) return true;
+        if (child.exitCode === null && child.signalCode === null) return false;
+        try {
+          process.kill(-row.pgid, 0);
+          return false;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ESRCH') return false;
+        }
+        released = this.db.prepare('DELETE FROM tool_runtime_processes WHERE ' + where)
+          .run(...values).changes === 1;
+        return released;
+      },
+    };
+  }
+
   track(tool: string, child: ChildProcess) {
     const identity = child.pid && this.identify(child.pid);
     if (!identity) {

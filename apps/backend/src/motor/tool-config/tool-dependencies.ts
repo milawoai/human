@@ -7,6 +7,8 @@ import type { ToolDependencySpec, ToolDependencyCheckResult } from './tool-confi
 
 const probes = new Map([
   ['jq', '--version'],
+  ['node', '--version'],
+  ['python3', '--version'],
   ['ffmpeg', '-version'],
   ['yt-dlp', '--version'],
 ]);

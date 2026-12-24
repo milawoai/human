@@ -58,6 +58,7 @@ export interface ToolParameterSchema {
 export type { ToolCapabilityJobMeta } from '../motor-tool-runner/core/tool-job';
 import type { PolicyDeclaration } from '../policy/tool-policy';
 export interface ToolCapabilityConfig extends PolicyDeclaration {
+  service?: import('./tool-service').ServiceCapability;
   job?: import('../motor-tool-runner/core/tool-job').ToolCapabilityJobMeta;
   resources?: readonly ResourceRequirement[];
   name: string;
@@ -93,6 +94,7 @@ export interface ToolInterfaceConfig {
  * 工具详情配置 — tools/*.json 的结构
  */
 export interface ToolConfig {
+  service?: import('./tool-service').ServiceSpec;
   idleTtlMs?: number;
   keepAlive?: boolean;
  dependencies?: ToolDependencySpec[];

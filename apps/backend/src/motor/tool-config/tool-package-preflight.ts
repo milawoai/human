@@ -1,3 +1,4 @@
+import { validateService } from './tool-service';
 import { validPolicy } from '../policy/tool-policy';
 import { validJobMeta } from '../motor-tool-runner/core/tool-job';
 import fs from 'node:fs';
@@ -88,5 +89,6 @@ export function preflight(dir: string, id: string, name?: string, development = 
   )
     throw Error('INVALID_CONFIG');
   validateDependencies(config.dependencies);
+  validateService(config);
   return config;
 }

@@ -53,6 +53,7 @@ export interface ToolInterface {
 export type { ToolCapabilityJobMeta } from './tool-job';
 import type { PolicyDeclaration } from '../../policy/tool-policy';
 export interface ToolCapability extends PolicyDeclaration {
+  service?: import('../../tool-config/tool-service').ServiceCapability;
   job?: import('./tool-job').ToolCapabilityJobMeta;
   resources?: readonly ResourceRequirement[];
   /** 能力名称，如 "tts.speak" */
@@ -108,6 +109,7 @@ export interface ToolLifecycleCommands {
 
 /** 工具描述符 — 工具的元数据 */
 export interface ToolDescriptor {
+  service?: import('../../tool-config/tool-service').ServiceSpec;
   idleTtlMs?: number;
   keepAlive?: boolean;
  dependencies?: import("../../tool-config/tool-config.types").ToolDependencySpec[];

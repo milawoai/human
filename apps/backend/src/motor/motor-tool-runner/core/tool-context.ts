@@ -6,6 +6,7 @@
 
 /** 执行上下文 */
 export interface ToolContext {
+  service?: import('../../tool-config/tool-service').ServiceContext;
   reportProgress?: (completed: number, total: number) => void;
   signal?: AbortSignal;
   /** 会话 ID */

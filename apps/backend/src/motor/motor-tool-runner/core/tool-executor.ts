@@ -538,6 +538,14 @@ export class ToolExecutor {
       return result;
     }
 
+    // A service capability must never fall through to an unmanaged provider.
+    if (capabilityDef.service) {
+      return {
+        success: false,
+        error: { code: ToolErrorCodes.TOOL_NOT_READY, message: '受管服务执行尚不可用' },
+      };
+    }
+
     // 契约基线解析：声明了 category 的工具，其能力出入参以注册表契约为强制基线
     // （插件 manifest 的 Schema 只能补充约束，不能替代或放松契约 —— 防止省略 Schema 绕过校验）
     let contractCap: CapabilityContract | undefined;
@@ -610,7 +618,7 @@ export class ToolExecutor {
       }
     }
 
-    const { resourceLeases, interactiveWaitTimeoutMs, stepId, ...pluginContext } = extendedContext;
+    const { resourceLeases, interactiveWaitTimeoutMs, stepId, service: _untrustedService, ...pluginContext } = extendedContext;
     const unpin = tool instanceof ToolRuntime ? tool.pin() : undefined;
     const requirements = capabilityDef.resources ?? [{ key: 'instance:' + toolId }];
     let acquired: ResourceLease[] = [];
